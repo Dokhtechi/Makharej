@@ -25,8 +25,8 @@ class MarketRatesService(private val context: Context) {
 
     /**
      * Fetches live market rates using strictly isolated per-source boundaries:
-     * - TGJU (Dollar, Euro, Sekeh Emami, Rob Sekeh, Gold Ounce, 18K Gold, Bitcoin, Brent Oil)
-     * - Nobitex (Tether USDT and GRAM from https://nobitex.ir/price/gram)
+     * - TGJU (Dollar, Euro, Sekeh Emami, Rob Sekeh, Gold Ounce, 18K Gold, Bitcoin, Gram, Brent Oil)
+     * - Nobitex (Tether USDT in Tomans)
      * A network error, timeout, or layout change in either source is completely isolated
      * and gracefully falls back to the last cached rates without impacting the rest of the app.
      */
@@ -43,9 +43,9 @@ class MarketRatesService(private val context: Context) {
         var nobitexSucceeded = false
 
         supervisorScope {
-            // 1. ایزوله‌سازی کامل منبع TGJU با اولویت فید لحظه‌ای زنده (call.tgju.org) و HTML مستقیم tgju.org/coin
+            // 1. ایزوله‌سازی کامل منبع TGJU با اولویت فید لحظه‌ای زنده (call.tgju.org) و HTML مستقیم tgju.org
             val tgjuResult = try {
-                withTimeoutOrNull(20_000L) {
+                withTimeoutOrNull(22_000L) {
                     fetchTgjuRatesIsolated(now = now, nonce = nonce, todayTehranDay = todayTehranDay)
                 }
             } catch (ce: CancellationException) {
@@ -54,43 +54,31 @@ class MarketRatesService(private val context: Context) {
                 null
             }
             if (tgjuResult != null && tgjuResult.hasAny()) {
-                merged = merged.mergeFresher(tgjuResult.copy(tether = null, gram = null), todayTehranDay)
+                merged = merged.mergeFresher(tgjuResult.copy(tether = null), todayTehranDay)
                 tgjuSucceeded = true
             }
 
-            // 2. ایزوله‌سازی کامل منبع Nobitex (تتر به تومان و رمزارز گرام به دلار از nobitex.ir/price/gram)
+            // 2. ایزوله‌سازی کامل منبع Nobitex (فقط برای تتر به تومان؛ رمزارز گرام از همان منبع بیت‌کوین یعنی tgju.org استخراج می‌شود)
             val prevTetherDay = prefs.getString("nobitex_v1_tether_tehran_day", "") ?: ""
             val prevNobitexTether = if (prevTetherDay == todayTehranDay) {
                 prefs.getLong("nobitex_v1_tether_price", 0L)
             } else 0L
-            val prevGramDay = prefs.getString("nobitex_v2_gram_usd_tehran_day", "") ?: ""
-            val prevNobitexGramUsd = if (prevGramDay == todayTehranDay) {
-                prefs.getString("nobitex_v2_gram_usd_price_str", "")
-                    ?.replace("$", "")?.replace(",", "")?.trim()?.toDoubleOrNull() ?: 0.0
-            } else 0.0
 
-            val nobitexResult = try {
+            val freshTether = try {
                 withTimeoutOrNull(15_000L) {
-                    NobitexMarketService.fetchTetherAndGram(
-                        previousTetherTomans = prevNobitexTether,
-                        previousGramUsd = prevNobitexGramUsd
-                    )
+                    NobitexMarketService.fetchTetherOnly(previousTetherTomans = prevNobitexTether)
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
                 null
             }
-            if (nobitexResult != null && nobitexResult.hasAny()) {
+            if (freshTether != null) {
                 merged = merged.copy(
-                    tether = nobitexResult.tether?.copy(
+                    tether = freshTether.copy(
                         sourceTimestampMs = now,
                         sourceTehranDay = todayTehranDay
-                    ) ?: merged.tether,
-                    gram = nobitexResult.gram?.copy(
-                        sourceTimestampMs = now,
-                        sourceTehranDay = todayTehranDay
-                    ) ?: merged.gram
+                    )
                 )
                 nobitexSucceeded = true
             }
@@ -98,6 +86,10 @@ class MarketRatesService(private val context: Context) {
 
         val fetchedAny = tgjuSucceeded || nobitexSucceeded || merged.hasAny()
         if (fetchedAny) {
+            merged.gram?.let { rawGram ->
+                val enriched = enrichGramChangeIfFlat(rawGram, now = now, todayTehranDay = todayTehranDay)
+                merged = merged.copy(gram = enriched)
+            }
             saveAllTgjuRates(merged, System.currentTimeMillis())
         }
 
@@ -148,6 +140,336 @@ class MarketRatesService(private val context: Context) {
     }
 
     /**
+     * Dedicated independent refresh for GRAM (گرام) ONLY from TGJU (`tgju.org`).
+     * Updates only GRAM in cache without touching any other currency or triggering Nobitex requests.
+     */
+    suspend fun fetchGramOnly(): Pair<MarketRatesState, Boolean> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(12)
+        val todayTehranDay = getTehranShamsiDay(now)
+        purgePreviousDayCacheIfNeeded(todayTehranDay)
+
+        val freshGram = try {
+            withTimeoutOrNull(18_000L) {
+                fetchTgjuGramOnlyIsolated(now = now, nonce = nonce, todayTehranDay = todayTehranDay)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (freshGram != null) {
+            val enrichedGram = enrichGramChangeIfFlat(freshGram, now = now, todayTehranDay = todayTehranDay)
+            val stamped = enrichedGram.copy(sourceTimestampMs = now, sourceTehranDay = todayTehranDay)
+            val shamsiUpdate = formatExactRefreshTimestamp(now)
+            prefs.edit().apply {
+                saveItemIfFresh(this, "tgju_v7_gram", stamped, todayTehranDay)
+                putString("tgju_v5_last_update", shamsiUpdate)
+                putString("tgju_v5_cache_day", todayTehranDay)
+                apply()
+            }
+            return@withContext buildCurrentState(errorMessage = null) to true
+        }
+        buildCurrentState(errorMessage = null) to false
+    }
+
+    /**
+     * Dedicated independent refresh for ANY single market asset by its `MarketRateItem.key`.
+     * Updates only that asset's cache entry without disturbing any other currency.
+     */
+    suspend fun fetchSingleItem(itemKey: String): Pair<MarketRatesState, Boolean> = withContext(Dispatchers.IO) {
+        when (itemKey) {
+            "nobitex-usdt" -> return@withContext fetchTetherOnly()
+            "crypto-gram" -> return@withContext fetchGramOnly()
+        }
+
+        val spec = SINGLE_TGJU_ITEM_SPECS[itemKey] ?: return@withContext buildCurrentState(errorMessage = null) to false
+        val now = System.currentTimeMillis()
+        val nonce = UUID.randomUUID().toString().replace("-", "").take(12)
+        val todayTehranDay = getTehranShamsiDay(now)
+        purgePreviousDayCacheIfNeeded(todayTehranDay)
+
+        val freshItem = try {
+            withTimeoutOrNull(18_000L) {
+                fetchSingleTgjuAssetIsolated(
+                    itemKey = itemKey,
+                    spec = spec,
+                    now = now,
+                    nonce = nonce,
+                    todayTehranDay = todayTehranDay
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+
+        if (freshItem != null) {
+            val stamped = freshItem.copy(sourceTimestampMs = now, sourceTehranDay = todayTehranDay)
+            val shamsiUpdate = formatExactRefreshTimestamp(now)
+            prefs.edit().apply {
+                saveItemIfFresh(this, spec.cachePrefix, stamped, todayTehranDay)
+                putString("tgju_v5_last_update", shamsiUpdate)
+                putString("tgju_v5_cache_day", todayTehranDay)
+                apply()
+            }
+            return@withContext buildCurrentState(errorMessage = null) to true
+        }
+        buildCurrentState(errorMessage = null) to false
+    }
+
+    private fun fetchSingleTgjuAssetIsolated(
+        itemKey: String,
+        spec: SingleTgjuSpec,
+        now: Long,
+        nonce: String,
+        todayTehranDay: String
+    ): MarketRateItem? {
+        fun extractFrom(rates: TgjuExtractedRates): MarketRateItem? = when (itemKey) {
+            "price_dollar_rl" -> rates.dollar
+            "price_eur" -> rates.euro
+            "retail_sekee" -> rates.sekehEmami
+            "retail_rob" -> rates.robSekeh
+            "ons" -> rates.goldOunce
+            "geram18" -> rates.gold18k
+            "crypto-bitcoin" -> rates.bitcoin
+            "oil_brent" -> rates.crudeOil
+            else -> null
+        }
+
+        var best: MarketRateItem? = null
+
+        // 1. Primary: TGJU real-time AJAX ticker mirrors
+        val mirrors = listOf(
+            "https://call.tgju.org/ajax.json",
+            "https://call1.tgju.org/ajax.json",
+            "https://call2.tgju.org/ajax.json"
+        )
+        var mirrorHits = 0
+        for (endpoint in mirrors) {
+            if (mirrorHits >= 2 && best != null && !isStaleIntraday(best, now)) break
+            runCatching {
+                val url = "$endpoint?_t=$now&_r=$nonce&nc=${UUID.randomUUID().toString().take(8)}"
+                val jsonText = downloadText(url, TGJU_COIN_URL)
+                if (!jsonText.isNullOrBlank()) {
+                    val (parsed, _) = parseAllFromTgjuAjaxJson(jsonText, nowMs = now)
+                    val cand = extractFrom(parsed.filterOutPreviousDays(todayTehranDay))
+                    if (cand != null) {
+                        best = pickFresherRate(best, cand, todayTehranDay)
+                        mirrorHits++
+                    }
+                }
+            }
+        }
+
+        // 2. Secondary: Relevant live HTML page on tgju.org if missing or stale (> 2 min)
+        if (best == null || isStaleIntraday(best, now)) {
+            for (pageUrl in spec.htmlPages) {
+                runCatching {
+                    val html = downloadText("$pageUrl?_t=$now&_r=$nonce", TGJU_COIN_URL)
+                    if (!html.isNullOrBlank()) {
+                        val parsed = parseAllFromTgjuCoinHtml(html, nowMs = now, todayTehranDay = todayTehranDay)
+                        val cand = extractFrom(parsed)
+                        if (cand != null) {
+                            best = cand
+                        }
+                    }
+                }
+                if (best != null && !isStaleIntraday(best, now)) break
+            }
+        }
+
+        // 3. Last resort: TGJU widget API for this single asset
+        if (best == null) {
+            runCatching {
+                val widgetUrl = "https://api.tgju.org/v1/widget/tmp?keys=${spec.widgetKeys.joinToString(",")}&_t=$now&_r=$nonce"
+                val widgetJson = downloadText(widgetUrl, TGJU_COIN_URL)
+                if (!widgetJson.isNullOrBlank()) {
+                    val (parsed, _) = parseAllFromTgjuWidgetJson(widgetJson, nowMs = now)
+                    val cand = extractFrom(parsed.filterOutPreviousDays(todayTehranDay))
+                    if (cand != null) {
+                        best = cand
+                    }
+                }
+            }
+        }
+
+        return best
+    }
+
+    /**
+     * When TGJU returns a live GRAM USD price without daily diff/percent (or reports 0/0 even though
+     * the live price has moved), computes the real increase/decrease against yesterday's official
+     * TGJU close (cached once per Tehran day) or the previously observed price.
+     */
+    private fun enrichGramChangeIfFlat(
+        item: MarketRateItem,
+        now: Long,
+        todayTehranDay: String
+    ): MarketRateItem {
+        val currentPrice = parsePriceUsdFromItem(item) ?: return item
+        if (currentPrice !in GRAM_MIN_USD..GRAM_MAX_USD) return item
+
+        val hasRealDiff = !item.displayDiffFormatted.isNullOrBlank() &&
+            (parseCleanDouble(item.displayDiffFormatted) ?: 0.0) > 0.0
+        val hasRealPct = item.changePercent >= 0.0001
+        if (hasRealDiff || hasRealPct) {
+            // Keep reference close in sync if not yet stored for today
+            ensureGramReferencePriceSaved(currentPrice, todayTehranDay)
+            return item
+        }
+
+        val prevSavedDay = prefs.getString("tgju_v7_gram_tehran_day", "") ?: ""
+        val prevDisplayedPrice = if (prevSavedDay == todayTehranDay) {
+            parseCleanDouble(prefs.getString("tgju_v7_gram_price_str", "")) ?: 0.0
+        } else 0.0
+
+        val refDay = prefs.getString("tgju_v7_gram_ref_day", "") ?: ""
+        var refPrice = if (refDay == todayTehranDay) {
+            prefs.getString("tgju_v7_gram_ref_price", "")?.toDoubleOrNull() ?: 0.0
+        } else 0.0
+
+        // Fetch yesterday's official TGJU close once per Tehran day if not yet stored
+        if (refPrice <= 0.0) {
+            refPrice = fetchTgjuGramPreviousClose(now = now, todayTehranDay = todayTehranDay) ?: 0.0
+            if (refPrice > 0.0) {
+                prefs.edit()
+                    .putString("tgju_v7_gram_ref_price", refPrice.toString())
+                    .putString("tgju_v7_gram_ref_day", todayTehranDay)
+                    .apply()
+            }
+        }
+
+        // If TGJU history didn't supply a distinct baseline yet, fall back to the prior observed price
+        val effectiveRef = when {
+            refPrice > 0.0 && abs(currentPrice - refPrice) > 1e-9 -> refPrice
+            prevDisplayedPrice > 0.0 && abs(currentPrice - prevDisplayedPrice) > 1e-9 -> {
+                if (refPrice <= 0.0) {
+                    prefs.edit()
+                        .putString("tgju_v7_gram_ref_price", prevDisplayedPrice.toString())
+                        .putString("tgju_v7_gram_ref_day", todayTehranDay)
+                        .apply()
+                }
+                prevDisplayedPrice
+            }
+            else -> {
+                if (refPrice <= 0.0) {
+                    ensureGramReferencePriceSaved(currentPrice, todayTehranDay)
+                }
+                return item
+            }
+        }
+
+        return applyDeltaFromReferencePrice(item, currentPrice = currentPrice, referencePrice = effectiveRef)
+    }
+
+    private fun ensureGramReferencePriceSaved(price: Double, todayTehranDay: String) {
+        val refDay = prefs.getString("tgju_v7_gram_ref_day", "") ?: ""
+        val existing = if (refDay == todayTehranDay) {
+            prefs.getString("tgju_v7_gram_ref_price", "")?.toDoubleOrNull() ?: 0.0
+        } else 0.0
+        if (existing <= 0.0 && price in GRAM_MIN_USD..GRAM_MAX_USD) {
+            prefs.edit()
+                .putString("tgju_v7_gram_ref_price", price.toString())
+                .putString("tgju_v7_gram_ref_day", todayTehranDay)
+                .apply()
+        }
+    }
+
+    private fun fetchTgjuGramPreviousClose(now: Long, todayTehranDay: String): Double? {
+        for (slug in TGJU_GRAM_SLUGS) {
+            runCatching {
+                val url = "https://api.tgju.org/v1/market/indicator/summary-table-data/$slug?length=4&start=0&draw=1&_t=$now"
+                val jsonText = downloadText(url, "https://www.tgju.org/profile/$slug")
+                if (!jsonText.isNullOrBlank()) {
+                    val pts = TgjuHistoryService.parseSummaryTableJson(jsonText, TgjuChartAsset.GRAM)
+                    if (pts.isNotEmpty()) {
+                        // Prefer the most recent trading day strictly before today; otherwise the second-to-last row
+                        val prevDayPt = pts.lastOrNull { it.shamsiDate < todayTehranDay }
+                            ?: if (pts.size >= 2) pts[pts.size - 2] else null
+                        val close = prevDayPt?.price
+                        if (close != null && close in GRAM_MIN_USD..GRAM_MAX_USD) {
+                            return close
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun fetchTgjuGramOnlyIsolated(
+        now: Long,
+        nonce: String,
+        todayTehranDay: String
+    ): MarketRateItem? {
+        // 1. Primary: TGJU live AJAX ticker (call.tgju.org + one rotated mirror)
+        val mirrors = listOf(
+            "https://call.tgju.org/ajax.json",
+            "https://call1.tgju.org/ajax.json",
+            "https://call2.tgju.org/ajax.json"
+        )
+        for (endpoint in mirrors) {
+            runCatching {
+                val url = "$endpoint?_t=$now&_r=$nonce&nc=${UUID.randomUUID().toString().take(8)}"
+                val jsonText = downloadText(url, TGJU_COIN_URL)
+                if (!jsonText.isNullOrBlank()) {
+                    val (parsed, _) = parseAllFromTgjuAjaxJson(jsonText, nowMs = now)
+                    val gram = parsed.filterOutPreviousDays(todayTehranDay).gram
+                    if (gram != null) return gram
+                }
+            }
+        }
+
+        // 2. Secondary: TGJU crypto listing page HTML
+        runCatching {
+            val html = downloadText("https://www.tgju.org/crypto?_t=$now&_r=$nonce", TGJU_COIN_URL)
+            if (!html.isNullOrBlank()) {
+                val gram = parseAllFromTgjuCoinHtml(html, nowMs = now, todayTehranDay = todayTehranDay).gram
+                if (gram != null) return gram
+            }
+        }
+
+        // 3. Dedicated TGJU profile pages for GRAM
+        for (slug in TGJU_GRAM_SLUGS) {
+            runCatching {
+                val profileUrl = "https://www.tgju.org/profile/$slug?_t=$now&_r=$nonce"
+                val html = downloadText(profileUrl, "https://www.tgju.org/crypto")
+                if (!html.isNullOrBlank()) {
+                    parseGramFromProfileHtml(html)?.let { return it }
+                }
+            }
+        }
+
+        // 4. TGJU widget API for GRAM slugs
+        runCatching {
+            val keys = TGJU_GRAM_SLUGS.joinToString(",")
+            val widgetUrl = "https://api.tgju.org/v1/widget/tmp?keys=$keys&_t=$now&_r=$nonce"
+            val widgetJson = downloadText(widgetUrl, TGJU_COIN_URL)
+            if (!widgetJson.isNullOrBlank()) {
+                val (parsed, _) = parseAllFromTgjuWidgetJson(widgetJson, nowMs = now)
+                val gram = parsed.filterOutPreviousDays(todayTehranDay).gram
+                if (gram != null) return gram
+            }
+        }
+
+        // 5. TGJU official summary-table-data latest row (same API powering the chart)
+        for (slug in TGJU_GRAM_SLUGS) {
+            runCatching {
+                val summaryUrl = "https://api.tgju.org/v1/market/indicator/summary-table-data/$slug?length=3&start=0&draw=1&_t=$now"
+                val jsonText = downloadText(summaryUrl, "https://www.tgju.org/profile/$slug")
+                if (!jsonText.isNullOrBlank()) {
+                    parseGramFromSummaryTableJson(jsonText, nowMs = now, todayTehranDay = todayTehranDay)?.let { return it }
+                }
+            }
+        }
+
+        return null
+    }
+
+    /**
      * Live-first TGJU extraction designed specifically to prevent stale intraday caches (11:00-17:00 IRST)
      * and after-17:00 regressions to yesterday's prices:
      * 1) Primary: TGJU's real-time AJAX ticker mirrors (`call.tgju.org` + fresh rotated `call1..5`) — picks the newest server timestamp per item.
@@ -188,7 +510,7 @@ class MarketRatesService(private val context: Context) {
                 val jsonText = downloadText(url, TGJU_COIN_URL)
                 if (!jsonText.isNullOrBlank()) {
                     val (parsed, _) = parseAllFromTgjuAjaxJson(jsonText, nowMs = now)
-                    val filteredToday = parsed.filterOutPreviousDays(todayTehranDay).copy(tether = null, gram = null)
+                    val filteredToday = parsed.filterOutPreviousDays(todayTehranDay).copy(tether = null)
                     if (filteredToday.hasAny()) {
                         merged = merged.mergeFresher(filteredToday, todayTehranDay)
                         successfulMirrors++
@@ -209,49 +531,86 @@ class MarketRatesService(private val context: Context) {
                 val html = downloadText("$TGJU_COIN_URL?_t=$now&_r=$nonce", TGJU_COIN_URL)
                 if (!html.isNullOrBlank()) {
                     val parsed = parseAllFromTgjuCoinHtml(html, nowMs = now, todayTehranDay = todayTehranDay)
-                        .copy(tether = null, gram = null)
+                        .copy(tether = null)
                     // HTML صفحه اصلی tgju.org/coin اگر تازه است، موارد ناقص یا قدیمی‌تر از 2 دقیقه را به‌روزرسانی می‌کند
                     merged = merged.mergeMissingOrStale(parsed, nowMs = now, todayTehranDay = todayTehranDay)
                 }
             }
         }
 
-        // اولویت سوم: صفحات تکمیلی TGJU برای دلار، یورو و بیت‌کوین در صورت ناقص بودن
+        // اولویت سوم: صفحات تکمیلی TGJU برای دلار، یورو، بیت‌کوین و رمزارز گرام در صورت ناقص بودن
         if (merged.euro == null || merged.dollar == null) {
             runCatching {
                 val html = downloadText("https://www.tgju.org/currency?_t=$now&_r=$nonce", TGJU_COIN_URL)
                 if (!html.isNullOrBlank()) {
                     val parsed = parseAllFromTgjuCoinHtml(html, nowMs = now, todayTehranDay = todayTehranDay)
-                        .copy(tether = null, gram = null)
+                        .copy(tether = null)
                     merged = merged.mergeMissingOrStale(parsed, nowMs = now, todayTehranDay = todayTehranDay)
                 }
             }
         }
-        if (merged.bitcoin == null) {
+        if (merged.bitcoin == null || merged.gram == null) {
             runCatching {
                 val html = downloadText("https://www.tgju.org/crypto?_t=$now&_r=$nonce", TGJU_COIN_URL)
                 if (!html.isNullOrBlank()) {
                     val parsed = parseAllFromTgjuCoinHtml(html, nowMs = now, todayTehranDay = todayTehranDay)
-                        .copy(tether = null, gram = null)
+                        .copy(tether = null)
                     merged = merged.mergeMissingOrStale(parsed, nowMs = now, todayTehranDay = todayTehranDay)
                 }
             }
         }
 
-        // اولویت آخر (فقط در صورت باقی ماندن قلم ناقص): ویجت api.tgju.org/v1/widget/tmp با فیلتر اکید حذف قیمت دیروز
+        // اولویت چهارم: صفحه اختصاصی رمزارز گرام در TGJU (tgju.org/profile/crypto-gram و اسلاگ‌های معادل)
+        if (merged.gram == null) {
+            for (slug in TGJU_GRAM_SLUGS) {
+                if (merged.gram != null) break
+                runCatching {
+                    val profileUrl = "https://www.tgju.org/profile/$slug?_t=$now&_r=$nonce"
+                    val html = downloadText(profileUrl, "https://www.tgju.org/crypto")
+                    if (!html.isNullOrBlank()) {
+                        parseGramFromProfileHtml(html)?.let { item ->
+                            merged = merged.copy(
+                                gram = item.copy(
+                                    sourceTimestampMs = now,
+                                    sourceTehranDay = todayTehranDay
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // اولویت پنجم (در صورت باقی ماندن قلم ناقص): ویجت api.tgju.org/v1/widget/tmp با فیلتر اکید حذف قیمت دیروز
         if (!merged.isTgjuAssetsComplete()) {
             val allWidgetKeys = listOf(
                 "price_dollar_rl", "price_eur", "retail_sekee",
                 "retail_rob", "ons", "geram18",
-                "crypto-bitcoin", "oil_brent"
+                "crypto-bitcoin", "crypto-gram", "crypto-gram-ton", "crypto-toncoin", "gram", "oil_brent"
             )
             runCatching {
                 val widgetUrl = "https://api.tgju.org/v1/widget/tmp?keys=${allWidgetKeys.joinToString(",")}&_t=$now&_r=$nonce"
                 val widgetJson = downloadText(widgetUrl, TGJU_COIN_URL)
                 if (!widgetJson.isNullOrBlank()) {
                     val (parsed, _) = parseAllFromTgjuWidgetJson(widgetJson, nowMs = now)
-                    val filteredToday = parsed.filterOutPreviousDays(todayTehranDay).copy(tether = null, gram = null)
+                    val filteredToday = parsed.filterOutPreviousDays(todayTehranDay).copy(tether = null)
                     merged = merged.mergeFresher(filteredToday, todayTehranDay)
+                }
+            }
+        }
+
+        // اولویت ششم برای گرام: استخراج آخرین نرخ روز از API رسمی جدول خلاصه TGJU (همان منبع نمودار)
+        if (merged.gram == null) {
+            for (slug in TGJU_GRAM_SLUGS) {
+                if (merged.gram != null) break
+                runCatching {
+                    val summaryUrl = "https://api.tgju.org/v1/market/indicator/summary-table-data/$slug?length=3&start=0&draw=1&_t=$now"
+                    val jsonText = downloadText(summaryUrl, "https://www.tgju.org/profile/$slug")
+                    if (!jsonText.isNullOrBlank()) {
+                        parseGramFromSummaryTableJson(jsonText, nowMs = now, todayTehranDay = todayTehranDay)?.let { item ->
+                            merged = merged.copy(gram = item)
+                        }
+                    }
                 }
             }
         }
@@ -276,7 +635,7 @@ class MarketRatesService(private val context: Context) {
         return (prefs.getString("tgju_v5_dollar_tehran_day", "") == todayTehranDay && prefs.getLong("tgju_v5_dollar_price", 0L) > 0L) ||
             (prefs.getString("tgju_v6_retail_sekee_tehran_day", "") == todayTehranDay && prefs.getLong("tgju_v6_retail_sekee_price", 0L) > 0L) ||
             (prefs.getString("tgju_v5_gold18_tehran_day", "") == todayTehranDay && prefs.getLong("tgju_v5_gold18_price", 0L) > 0L) ||
-            (prefs.getString("nobitex_v2_gram_usd_tehran_day", "") == todayTehranDay && !prefs.getString("nobitex_v2_gram_usd_price_str", "").isNullOrBlank()) ||
+            (prefs.getString("tgju_v7_gram_tehran_day", "") == todayTehranDay && !prefs.getString("tgju_v7_gram_price_str", "").isNullOrBlank()) ||
             (prefs.getString("nobitex_v1_tether_tehran_day", "") == todayTehranDay && prefs.getLong("nobitex_v1_tether_price", 0L) > 0L)
     }
 
@@ -302,6 +661,8 @@ class MarketRatesService(private val context: Context) {
                 editor.remove("${prefix}_tehran_day")
             }
         }
+        editor.remove("tgju_v7_gram_ref_price")
+        editor.remove("tgju_v7_gram_ref_day")
         editor.remove("tgju_v5_last_update")
         editor.putString("tgju_v5_cache_day", todayTehranDay)
         editor.apply()
@@ -398,7 +759,7 @@ class MarketRatesService(private val context: Context) {
             saveItemIfFresh(this, "tgju_v5_gold18", rates.gold18k, todayTehranDay)
             saveItemIfFresh(this, "tgju_v5_btc", rates.bitcoin, todayTehranDay)
             saveItemIfFresh(this, "nobitex_v1_tether", rates.tether, todayTehranDay)
-            saveItemIfFresh(this, "nobitex_v2_gram_usd", rates.gram, todayTehranDay)
+            saveItemIfFresh(this, "tgju_v7_gram", rates.gram, todayTehranDay)
             saveItemIfFresh(this, "tgju_v5_oil", rates.crudeOil, todayTehranDay)
             putString("tgju_v5_last_update", shamsiUpdate)
             putString("tgju_v5_cache_day", todayTehranDay)
@@ -430,17 +791,18 @@ class MarketRatesService(private val context: Context) {
                 sourceLabel = NobitexMarketService.SOURCE_LABEL
             ),
             gram = loadItem(
-                prefix = "nobitex_v2_gram_usd",
-                key = "nobitex-gram",
+                prefix = "tgju_v7_gram",
+                key = "crypto-gram",
                 title = "گرام (GRAM)",
                 unitLabel = "دلار",
                 todayTehranDay = todayTehranDay,
-                sourceLabel = NobitexMarketService.SOURCE_LABEL
+                sourceLabel = TGJU_GRAM_SOURCE_LABEL
             ),
             crudeOil = loadItem("tgju_v5_oil", "oil_brent", "نفت برنت", "دلار", todayTehranDay),
             lastUpdateTime = lastUpdate,
             isLoading = false,
             isTetherRefreshing = false,
+            isGramRefreshing = false,
             isSuccess = errorMessage == null,
             errorMessage = errorMessage
         )
@@ -497,10 +859,10 @@ class MarketRatesService(private val context: Context) {
 
         fun isTgjuAssetsComplete(): Boolean =
             dollar != null && euro != null && sekehEmami != null && robSekeh != null &&
-                goldOunce != null && gold18k != null && bitcoin != null && crudeOil != null
+                goldOunce != null && gold18k != null && bitcoin != null && gram != null && crudeOil != null
 
         fun isComplete(): Boolean =
-            isTgjuAssetsComplete() && tether != null && gram != null
+            isTgjuAssetsComplete() && tether != null
 
         fun mergeMissing(other: TgjuExtractedRates): TgjuExtractedRates = TgjuExtractedRates(
             dollar = dollar ?: other.dollar,
@@ -605,16 +967,68 @@ class MarketRatesService(private val context: Context) {
         val isPositive: Boolean
     )
 
+    private data class SingleTgjuSpec(
+        val cachePrefix: String,
+        val htmlPages: List<String>,
+        val widgetKeys: List<String>
+    )
+
     companion object {
         const val TGJU_COIN_URL = "https://www.tgju.org/coin"
         const val TGJU_SOURCE_LABEL = "TGJU (tgju.org/coin)"
         const val TGJU_GRAM_SOURCE_LABEL = "TGJU (tgju.org/profile/crypto-gram)"
+        private val TGJU_GRAM_SLUGS = listOf("crypto-gram", "crypto-gram-ton", "gram", "crypto-toncoin")
+        private const val GRAM_MIN_USD = 0.000001
+        private const val GRAM_MAX_USD = 10_000.0
+
+        private val SINGLE_TGJU_ITEM_SPECS: Map<String, SingleTgjuSpec> = mapOf(
+            "price_dollar_rl" to SingleTgjuSpec(
+                cachePrefix = "tgju_v5_dollar",
+                htmlPages = listOf(TGJU_COIN_URL, "https://www.tgju.org/currency"),
+                widgetKeys = listOf("price_dollar_rl")
+            ),
+            "price_eur" to SingleTgjuSpec(
+                cachePrefix = "tgju_v5_euro",
+                htmlPages = listOf("https://www.tgju.org/currency", TGJU_COIN_URL),
+                widgetKeys = listOf("price_eur")
+            ),
+            "retail_sekee" to SingleTgjuSpec(
+                cachePrefix = "tgju_v6_retail_sekee",
+                htmlPages = listOf(TGJU_COIN_URL),
+                widgetKeys = listOf("retail_sekee", "sekee")
+            ),
+            "retail_rob" to SingleTgjuSpec(
+                cachePrefix = "tgju_v6_retail_rob",
+                htmlPages = listOf(TGJU_COIN_URL),
+                widgetKeys = listOf("retail_rob", "rob")
+            ),
+            "ons" to SingleTgjuSpec(
+                cachePrefix = "tgju_v5_ons",
+                htmlPages = listOf(TGJU_COIN_URL),
+                widgetKeys = listOf("ons")
+            ),
+            "geram18" to SingleTgjuSpec(
+                cachePrefix = "tgju_v5_gold18",
+                htmlPages = listOf(TGJU_COIN_URL),
+                widgetKeys = listOf("geram18")
+            ),
+            "crypto-bitcoin" to SingleTgjuSpec(
+                cachePrefix = "tgju_v5_btc",
+                htmlPages = listOf("https://www.tgju.org/crypto", TGJU_COIN_URL),
+                widgetKeys = listOf("crypto-bitcoin")
+            ),
+            "oil_brent" to SingleTgjuSpec(
+                cachePrefix = "tgju_v5_oil",
+                htmlPages = listOf(TGJU_COIN_URL),
+                widgetKeys = listOf("oil_brent", "oil")
+            )
+        )
 
         private val TEHRAN_TZ: TimeZone = TimeZone.getTimeZone("Asia/Tehran")
         private val ALL_CACHE_PREFIXES = listOf(
             "tgju_v5_dollar", "tgju_v5_euro", "tgju_v6_retail_sekee", "tgju_v6_retail_rob",
             "tgju_v5_ons", "tgju_v5_gold18", "tgju_v5_btc", "nobitex_v1_tether",
-            "nobitex_v2_gram_usd", "tgju_v5_oil"
+            "tgju_v7_gram", "tgju_v5_oil"
         )
 
         private val HTML_TAG_REGEX = Regex("<[^>]*>")
@@ -800,7 +1214,7 @@ class MarketRatesService(private val context: Context) {
             val gold18Obj = firstObj("geram18")
             val btcObj = firstObj("crypto-bitcoin", "crypto-bitcoin-usd", "bitcoin")
             val tetherObj = firstObj("crypto-tether-irr")
-            val gramObj = firstObj("crypto-gram", "crypto-gram-usd", "gram", "crypto-toncoin")
+            val gramObj = firstObj("crypto-gram", "crypto-gram-ton", "crypto-gram-usd", "crypto-toncoin", "gram")
             val oilObj = firstObj("oil_brent", "oil")
 
             val timestamp = listOfNotNull(
@@ -816,7 +1230,7 @@ class MarketRatesService(private val context: Context) {
                 gold18k = gold18Obj?.let { buildItemFromJson(it, "geram18", "طلای 18 عیار", TgjuValueMode.RIAL_TO_TOMAN, minPrice = 100_000.0, nowMs = nowMs) },
                 bitcoin = btcObj?.let { buildItemFromJson(it, "crypto-bitcoin", "بیت‌کوین", TgjuValueMode.USD_WHOLE, minPrice = 1_000.0, nowMs = nowMs) },
                 tether = tetherObj?.let { buildItemFromJson(it, "crypto-tether-irr", "تتر (USDT)", TgjuValueMode.RIAL_TO_TOMAN, minPrice = 10_000.0, nowMs = nowMs) },
-                gram = gramObj?.let { buildItemFromJson(it, "crypto-gram", "گرام (GRAM)", TgjuValueMode.USD_CRYPTO_PRECISE, minPrice = 0.000001, nowMs = nowMs) },
+                gram = gramObj?.let { buildItemFromJson(it, "crypto-gram", "گرام (GRAM)", TgjuValueMode.USD_CRYPTO_PRECISE, minPrice = GRAM_MIN_USD, maxPrice = GRAM_MAX_USD, nowMs = nowMs) },
                 crudeOil = oilObj?.let { buildItemFromJson(it, "oil_brent", "نفت برنت", TgjuValueMode.USD_DECIMAL, minPrice = 10.0, nowMs = nowMs) }
             )
             return Pair(rates, timestamp)
@@ -877,8 +1291,8 @@ class MarketRatesService(private val context: Context) {
                     "crypto-tether-irr" -> if (tether == null) {
                         tether = buildItemFromJson(obj, "crypto-tether-irr", "تتر (USDT)", TgjuValueMode.RIAL_TO_TOMAN, minPrice = 10_000.0, nowMs = nowMs)
                     }
-                    "crypto-gram", "crypto-gram-usd", "gram", "crypto-toncoin" -> if (gram == null || name == "crypto-gram") {
-                        buildItemFromJson(obj, "crypto-gram", "گرام (GRAM)", TgjuValueMode.USD_CRYPTO_PRECISE, minPrice = 0.000001, nowMs = nowMs)?.let { gram = it }
+                    "crypto-gram", "crypto-gram-ton", "crypto-gram-usd", "crypto-toncoin", "gram" -> if (gram == null || name == "crypto-gram") {
+                        buildItemFromJson(obj, "crypto-gram", "گرام (GRAM)", TgjuValueMode.USD_CRYPTO_PRECISE, minPrice = GRAM_MIN_USD, maxPrice = GRAM_MAX_USD, nowMs = nowMs)?.let { gram = it }
                     }
                     "oil_brent", "oil" -> if (oil == null || name == "oil_brent") {
                         buildItemFromJson(obj, "oil_brent", "نفت برنت", TgjuValueMode.USD_DECIMAL, minPrice = 10.0, nowMs = nowMs)?.let { oil = it }
@@ -979,11 +1393,21 @@ class MarketRatesService(private val context: Context) {
                     "id=\"l-crypto-gram\"",
                     "profile/crypto-gram",
                     "l-crypto-gram",
+                    "data-market-row=\"crypto-gram-ton\"",
+                    "id=\"l-crypto-gram-ton\"",
+                    "profile/crypto-gram-ton",
                     "data-market-row=\"crypto-toncoin\"",
                     "id=\"l-crypto-toncoin\"",
-                    "profile/crypto-toncoin"
+                    "profile/crypto-toncoin",
+                    "data-market-row=\"gram\"",
+                    "id=\"l-gram\"",
+                    "profile/gram\""
                 )
-            )?.let { buildItemFromRaw(it, "crypto-gram", "گرام (GRAM)", TgjuValueMode.USD_CRYPTO_PRECISE, minPrice = 0.000001) }
+            )?.let {
+                if (it.price in GRAM_MIN_USD..GRAM_MAX_USD) {
+                    buildItemFromRaw(it, "crypto-gram", "گرام (GRAM)", TgjuValueMode.USD_CRYPTO_PRECISE, minPrice = GRAM_MIN_USD, maxPrice = GRAM_MAX_USD)
+                } else null
+            }
 
             val oil = extractRowFromTgjuHtml(
                 html,
@@ -1015,7 +1439,7 @@ class MarketRatesService(private val context: Context) {
         }
 
         /**
-         * Extracts live GRAM price directly from TGJU's profile page HTML (`tgju.org/profile/crypto-gram`).
+         * Extracts live GRAM price directly from TGJU's profile page HTML (`tgju.org/profile/crypto-gram` or `/profile/gram`).
          */
         fun parseGramFromProfileHtml(html: String): MarketRateItem? {
             extractRowFromTgjuHtml(
@@ -1024,11 +1448,17 @@ class MarketRatesService(private val context: Context) {
                     "data-market-row=\"crypto-gram\"",
                     "id=\"l-crypto-gram\"",
                     "profile/crypto-gram",
+                    "data-market-row=\"crypto-gram-ton\"",
+                    "id=\"l-crypto-gram-ton\"",
                     "data-market-row=\"crypto-toncoin\"",
-                    "id=\"l-crypto-toncoin\""
+                    "id=\"l-crypto-toncoin\"",
+                    "data-market-row=\"gram\"",
+                    "id=\"l-gram\""
                 )
             )?.let {
-                return buildItemFromRaw(it, "crypto-gram", "گرام (GRAM)", TgjuValueMode.USD_CRYPTO_PRECISE, minPrice = 0.000001)
+                if (it.price in GRAM_MIN_USD..GRAM_MAX_USD) {
+                    return buildItemFromRaw(it, "crypto-gram", "گرام (GRAM)", TgjuValueMode.USD_CRYPTO_PRECISE, minPrice = GRAM_MIN_USD, maxPrice = GRAM_MAX_USD)
+                }
             }
 
             val priceMatch = Regex(
@@ -1040,7 +1470,7 @@ class MarketRatesService(private val context: Context) {
             ).find(html)
 
             val priceVal = parseCleanDouble(priceMatch?.groupValues?.get(1)) ?: return null
-            if (priceVal <= 0.0) return null
+            if (priceVal !in GRAM_MIN_USD..GRAM_MAX_USD) return null
 
             val diffMatch = Regex(
                 """data-col\s*=\s*["']info\.last_trade\.PDrCotVal_diff["'][^>]*>\s*([^<]+)<""",
@@ -1050,10 +1480,57 @@ class MarketRatesService(private val context: Context) {
                 """data-col\s*=\s*["']info\.last_trade\.PDrCotVal_percent["'][^>]*>\s*([^<]+)<""",
                 RegexOption.IGNORE_CASE
             ).find(html)
-            val diffVal = parseCleanDouble(diffMatch?.groupValues?.get(1)) ?: 0.0
-            val pctVal = parseCleanDouble(pctMatch?.groupValues?.get(1)) ?: 0.0
-            val isNeg = Regex("""data-col\s*=\s*["']info\.last_trade\.PDrCotVal["'][^>]*class\s*=\s*["'][^"']*\blow\b""", RegexOption.IGNORE_CASE)
+            var diffVal = parseCleanDouble(diffMatch?.groupValues?.get(1)) ?: 0.0
+            var pctVal = parseCleanDouble(pctMatch?.groupValues?.get(1)) ?: 0.0
+            var isNeg = Regex("""data-col\s*=\s*["']info\.last_trade\.PDrCotVal["'][^>]*class\s*=\s*["'][^"']*\blow\b""", RegexOption.IGNORE_CASE)
                 .containsMatchIn(html) || diffVal < 0.0 || pctVal < 0.0
+
+            // Fallback 1: check inline .info-change block on TGJU crypto profile pages
+            if (diffVal == 0.0 && pctVal == 0.0) {
+                val infoChangeBlock = Regex(
+                    """class\s*=\s*["'][^"']*\binfo-change\b[^"']*["'][^>]*>([\s\S]{0,200}?)</(?:span|div|li)>""",
+                    RegexOption.IGNORE_CASE
+                ).find(html)
+                if (infoChangeBlock != null) {
+                    val fullMatch = infoChangeBlock.value
+                    val innerClean = PersianDateHelper.toEnglishDigits(HTML_TAG_REGEX.replace(infoChangeBlock.groupValues[1], " "))
+                        .replace("٬", ",")
+                        .replace("٪", "%")
+                        .trim()
+                    val pm = PERCENT_REGEX.find(innerClean)
+                    val parsedPct = pm?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+                    val withoutPct = if (pm != null) innerClean.removeRange(pm.range) else innerClean
+                    val parsedDiff = NUMBER_REGEX.find(withoutPct)?.value?.replace(",", "")?.toDoubleOrNull() ?: 0.0
+                    if (parsedDiff != 0.0 || parsedPct != 0.0) {
+                        diffVal = parsedDiff
+                        pctVal = parsedPct
+                        if (Regex("""\blow\b""", RegexOption.IGNORE_CASE).containsMatchIn(fullMatch) ||
+                            parsedDiff < 0.0 || parsedPct < 0.0
+                        ) {
+                            isNeg = true
+                        }
+                    }
+                }
+            }
+
+            // Fallback 2: check TGJU profile table rows ("نرخ روز گذشته" / "نرخ بازگشایی" / "میزان تغییر" / "درصد تغییر")
+            if (diffVal == 0.0 && pctVal == 0.0) {
+                val prevCloseVal = extractLabeledTableNumber(html, listOf("نرخ روز گذشته", "قیمت پایانی دیروز", "نرخ بازگشایی"))
+                if (prevCloseVal != null && prevCloseVal in GRAM_MIN_USD..GRAM_MAX_USD && abs(priceVal - prevCloseVal) > 1e-9) {
+                    val rawDiff = priceVal - prevCloseVal
+                    diffVal = rawDiff
+                    pctVal = (rawDiff / prevCloseVal) * 100.0
+                    isNeg = rawDiff < 0.0
+                } else {
+                    val tableDiff = extractLabeledTableNumber(html, listOf("میزان تغییر", "تغییر"))
+                    val tablePct = extractLabeledTableNumber(html, listOf("درصد تغییر"))
+                    if ((tableDiff != null && tableDiff != 0.0) || (tablePct != null && tablePct != 0.0)) {
+                        diffVal = tableDiff ?: 0.0
+                        pctVal = tablePct ?: 0.0
+                        isNeg = (tableDiff ?: 0.0) < 0.0 || (tablePct ?: 0.0) < 0.0
+                    }
+                }
+            }
 
             return buildItemFromRaw(
                 raw = TgjuRawRow(
@@ -1065,7 +1542,84 @@ class MarketRatesService(private val context: Context) {
                 key = "crypto-gram",
                 title = "گرام (GRAM)",
                 mode = TgjuValueMode.USD_CRYPTO_PRECISE,
-                minPrice = 0.000001
+                minPrice = GRAM_MIN_USD,
+                maxPrice = GRAM_MAX_USD
+            )
+        }
+
+        private fun extractLabeledTableNumber(html: String, labels: List<String>): Double? {
+            for (label in labels) {
+                val idx = html.indexOf(label)
+                if (idx < 0) continue
+                val snippet = html.substring(idx, minOf(html.length, idx + 320))
+                val tdMatch = Regex("""<td[^>]*>([\s\S]*?)</td>""", RegexOption.IGNORE_CASE).find(snippet)
+                val raw = tdMatch?.groupValues?.get(1) ?: snippet.substring(label.length)
+                val num = parseCleanDouble(raw)
+                if (num != null) return num
+            }
+            return null
+        }
+
+        fun parsePriceUsdFromItem(item: MarketRateItem): Double? {
+            val fromStr = parseCleanDouble(item.displayPriceFormatted)
+            if (fromStr != null && fromStr > 0.0) return fromStr
+            return item.priceTomans.takeIf { it > 0L }?.toDouble()
+        }
+
+        /**
+         * Computes and attaches exact USD change & percentage to an item when its live price differs
+         * from a known reference close or prior observed price.
+         */
+        fun applyDeltaFromReferencePrice(
+            item: MarketRateItem,
+            currentPrice: Double,
+            referencePrice: Double
+        ): MarketRateItem {
+            if (currentPrice <= 0.0 || referencePrice <= 0.0) return item
+            val rawDiff = currentPrice - referencePrice
+            val absDiff = abs(rawDiff)
+            if (absDiff <= 1e-9) return item
+            val pct = (absDiff / referencePrice) * 100.0
+            val formattedDiff = formatAdaptiveUsdAmount(absDiff).takeUnless {
+                it == "$0.00" || it == "$0"
+            }
+            return item.copy(
+                changePercent = pct,
+                changeTomans = absDiff.roundToLong(),
+                isPositiveChange = rawDiff >= 0.0,
+                displayDiffFormatted = formattedDiff
+            )
+        }
+
+        /**
+         * Extracts the latest GRAM USD rate from TGJU's official `summary-table-data` JSON response.
+         */
+        fun parseGramFromSummaryTableJson(
+            jsonText: String,
+            nowMs: Long = System.currentTimeMillis(),
+            todayTehranDay: String = getTehranShamsiDay(nowMs)
+        ): MarketRateItem? {
+            val pts = TgjuHistoryService.parseSummaryTableJson(jsonText, TgjuChartAsset.GRAM)
+            val latest = pts.lastOrNull() ?: return null
+            if (latest.price !in GRAM_MIN_USD..GRAM_MAX_USD) return null
+            val prev = if (pts.size >= 2) pts[pts.size - 2] else null
+            val rawDiff = if (prev != null && prev.price > 0.0) latest.price - prev.price else 0.0
+            val pct = if (prev != null && prev.price > 0.0) abs(rawDiff / prev.price) * 100.0 else 0.0
+            return buildItemFromRaw(
+                raw = TgjuRawRow(
+                    price = latest.price,
+                    changeAmount = abs(rawDiff),
+                    changePercent = pct,
+                    isPositive = rawDiff >= 0.0
+                ),
+                key = "crypto-gram",
+                title = "گرام (GRAM)",
+                mode = TgjuValueMode.USD_CRYPTO_PRECISE,
+                minPrice = GRAM_MIN_USD,
+                maxPrice = GRAM_MAX_USD,
+                timeFormatted = PersianDateHelper.getTimeFormatted(nowMs),
+                sourceTimestampMs = nowMs,
+                sourceTehranDay = todayTehranDay
             )
         }
 
@@ -1083,10 +1637,11 @@ class MarketRatesService(private val context: Context) {
             title: String,
             mode: TgjuValueMode,
             minPrice: Double = 0.0,
+            maxPrice: Double = Double.MAX_VALUE,
             nowMs: Long = System.currentTimeMillis()
         ): MarketRateItem? {
             val pDouble = parseCleanDouble(obj.optString("p", "")) ?: return null
-            if (pDouble <= 0.0 || pDouble < minPrice) return null
+            if (pDouble <= 0.0 || pDouble < minPrice || pDouble > maxPrice) return null
 
             val rawD = obj.optString("d", "")
             val rawDp = obj.opt("dp")?.toString() ?: ""
@@ -1094,16 +1649,33 @@ class MarketRatesService(private val context: Context) {
             val dpSigned = parseCleanDouble(rawDp) ?: 0.0
             val dt = obj.optString("dt", "").trim()
 
-            val isNegative = dt.equals("low", ignoreCase = true) ||
+            var isNegative = dt.equals("low", ignoreCase = true) ||
                 (dSigned != null && dSigned < 0.0) ||
                 dpSigned < 0.0
-            val isPositive = !isNegative
 
-            val absDp = abs(dpSigned)
+            var absDp = abs(dpSigned)
             var absD = abs(dSigned ?: 0.0)
             if (absD == 0.0 && absDp > 0.0) {
                 absD = pDouble * (absDp / 100.0)
+            } else if (absDp == 0.0 && absD > 0.0 && pDouble > 0.0) {
+                val base = if (isNegative) pDouble + absD else (pDouble - absD).coerceAtLeast(1e-9)
+                absDp = (absD / base) * 100.0
             }
+
+            // If TGJU returned d=0 and dp=0, derive change from open/previous-close fields when present
+            if (absD == 0.0 && absDp == 0.0) {
+                val refPrice = listOf("pc", "prev_close", "o", "open", "c")
+                    .firstNotNullOfOrNull { field ->
+                        parseCleanDouble(obj.optString(field, ""))?.takeIf { it > 0.0 }
+                    }
+                if (refPrice != null && abs(pDouble - refPrice) > 1e-9) {
+                    val rawDelta = pDouble - refPrice
+                    absD = abs(rawDelta)
+                    absDp = (absD / refPrice) * 100.0
+                    isNegative = rawDelta < 0.0
+                }
+            }
+            val isPositive = !isNegative
 
             val tsRaw = obj.optString("ts", obj.optString("updated_at", ""))
             val tRaw = obj.optString("t", "")
@@ -1121,6 +1693,7 @@ class MarketRatesService(private val context: Context) {
                 title = title,
                 mode = mode,
                 minPrice = minPrice,
+                maxPrice = maxPrice,
                 timeFormatted = tRaw,
                 sourceTimestampMs = parsedTsMs,
                 sourceTehranDay = parsedDay
@@ -1133,11 +1706,12 @@ class MarketRatesService(private val context: Context) {
             title: String,
             mode: TgjuValueMode,
             minPrice: Double = 0.0,
+            maxPrice: Double = Double.MAX_VALUE,
             timeFormatted: String = "",
             sourceTimestampMs: Long = 0L,
             sourceTehranDay: String = ""
         ): MarketRateItem? {
-            if (raw.price <= 0.0 || raw.price < minPrice) return null
+            if (raw.price <= 0.0 || raw.price < minPrice || raw.price > maxPrice) return null
             val absDp = abs(raw.changePercent)
             val absD = if (raw.changeAmount > 0.0) {
                 raw.changeAmount

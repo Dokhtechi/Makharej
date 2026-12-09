@@ -58,11 +58,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ExpenseEntity
 import com.example.data.model.ResolvedExpense
+import com.example.ui.theme.LalezarFontFamily
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.ScaledDialogContent
 import com.example.ui.theme.appSecondaryTextColor
@@ -440,13 +443,20 @@ fun GroupedExpenseDropdownCard(
 
                     Spacer(modifier = Modifier.width(10.dp))
 
+                    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                    val crispBlackText = if (isDarkSurface) appTextColor(MaterialTheme.colorScheme.onSurface) else Color.Black
+
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = enDigits(group.displayTitle),
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Black,
-                            color = appTextColor(MaterialTheme.colorScheme.onSurface),
-                            lineHeight = 22.sp,
+                            style = TextStyle(
+                                fontFamily = LalezarFontFamily,
+                                fontSize = 21.sp,
+                                lineHeight = 28.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = crispBlackText,
+                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                            ),
                             softWrap = true
                         )
                         Spacer(modifier = Modifier.height(3.dp))
@@ -507,6 +517,9 @@ fun GroupedExpenseDropdownCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            val isDarkCardSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            val crispCardText = if (isDarkCardSurface) appTextColor(MaterialTheme.colorScheme.onSurface) else Color.Black
+
             // Total summed amount + folder & receipt indicators
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -515,7 +528,8 @@ fun GroupedExpenseDropdownCard(
             ) {
                 Text(
                     text = enDigits(PersianDateHelper.formatCurrency(group.totalAmount)),
-                    fontSize = 17.sp,
+                    fontFamily = OutfitFontFamily,
+                    fontSize = 20.5.sp,
                     fontWeight = FontWeight.Black,
                     color = if (group.isAnnual) Color(0xFFB45309) else MaterialTheme.colorScheme.primary,
                     softWrap = true
@@ -535,15 +549,19 @@ fun GroupedExpenseDropdownCard(
                             Icon(
                                 imageVector = Icons.Default.Folder,
                                 contentDescription = null,
-                                tint = if (group.isAnnual) Color(0xFF78350F) else appTextColor(MaterialTheme.colorScheme.onSurface),
-                                modifier = Modifier.size(scaledDp(13f))
+                                tint = if (group.isAnnual) Color(0xFF78350F) else crispCardText,
+                                modifier = Modifier.size(scaledDp(15f))
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = enDigits(group.effectiveFolder),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (group.isAnnual) Color(0xFF78350F) else appTextColor(MaterialTheme.colorScheme.onSurface),
+                                style = TextStyle(
+                                    fontFamily = LalezarFontFamily,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (group.isAnnual) Color(0xFF78350F) else crispCardText,
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                ),
                                 softWrap = true
                             )
                         }
@@ -645,10 +663,14 @@ fun GroupedExpenseDropdownCard(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = enDigits(cleanItemTitle),
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = appTextColor(MaterialTheme.colorScheme.onSurface),
-                                            lineHeight = 19.sp,
+                                            style = TextStyle(
+                                                fontFamily = LalezarFontFamily,
+                                                fontSize = 19.sp,
+                                                lineHeight = 26.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = crispCardText,
+                                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                            ),
                                             softWrap = true,
                                             modifier = Modifier.weight(1f)
                                         )
@@ -718,7 +740,8 @@ fun GroupedExpenseDropdownCard(
                                 ) {
                                     Text(
                                         text = enDigits(PersianDateHelper.formatCurrency(item.amount)),
-                                        fontSize = 14.sp,
+                                        fontFamily = OutfitFontFamily,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.Black,
                                         color = if (item.isAnnual) Color(0xFFB45309) else MaterialTheme.colorScheme.primary,
                                         softWrap = true
@@ -728,15 +751,16 @@ fun GroupedExpenseDropdownCard(
                                         Icon(
                                             imageVector = Icons.Default.CalendarToday,
                                             contentDescription = null,
-                                            tint = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant),
-                                            modifier = Modifier.size(scaledDp(12f))
+                                            tint = crispCardText,
+                                            modifier = Modifier.size(scaledDp(14f))
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
                                             text = enDigits(item.shamsiDateString),
-                                            fontSize = 11.5.sp,
-                                            color = appTextColor(MaterialTheme.colorScheme.onSurface),
-                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = OutfitFontFamily,
+                                            fontSize = 15.sp,
+                                            color = crispCardText,
+                                            fontWeight = FontWeight.Black,
                                             softWrap = true
                                         )
                                     }

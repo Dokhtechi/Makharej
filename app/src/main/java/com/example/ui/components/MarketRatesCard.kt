@@ -68,6 +68,14 @@ fun MarketRatesCard(
     ratesState: MarketRatesState,
     onRefresh: () -> Unit,
     onRefreshTetherOnly: () -> Unit = onRefresh,
+    onRefreshGramOnly: () -> Unit = onRefresh,
+    onRefreshItem: (itemKey: String, itemTitle: String) -> Unit = { key, _ ->
+        when (key) {
+            "nobitex-usdt" -> onRefreshTetherOnly()
+            "crypto-gram" -> onRefreshGramOnly()
+            else -> onRefresh()
+        }
+    },
     modifier: Modifier = Modifier
 ) {
     var activeTgjuHistoryAsset by remember { mutableStateOf<Pair<com.example.data.network.TgjuChartAsset, Double?>?>(null) }
@@ -233,6 +241,11 @@ fun MarketRatesCard(
                         val live = ratesState.dollar.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.DOLLAR to live
                     },
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.dollar.key),
+                    onRetryClick = { onRefreshItem(ratesState.dollar.key, ratesState.dollar.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.dollar.key, ratesState.dollar.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.dollar.key),
+                    itemRefreshTestTag = "refresh_dollar_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
 
@@ -248,6 +261,11 @@ fun MarketRatesCard(
                         val live = ratesState.euro.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.EURO to live
                     },
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.euro.key),
+                    onRetryClick = { onRefreshItem(ratesState.euro.key, ratesState.euro.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.euro.key, ratesState.euro.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.euro.key),
+                    itemRefreshTestTag = "refresh_euro_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
@@ -273,6 +291,11 @@ fun MarketRatesCard(
                         val live = ratesState.sekehEmami.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.SEKEH_EMAMI to live
                     },
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.sekehEmami.key),
+                    onRetryClick = { onRefreshItem(ratesState.sekehEmami.key, ratesState.sekehEmami.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.sekehEmami.key, ratesState.sekehEmami.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.sekehEmami.key),
+                    itemRefreshTestTag = "refresh_sekeh_emami_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
 
@@ -288,6 +311,11 @@ fun MarketRatesCard(
                         val live = ratesState.robSekeh.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.ROB_SEKEH to live
                     },
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.robSekeh.key),
+                    onRetryClick = { onRefreshItem(ratesState.robSekeh.key, ratesState.robSekeh.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.robSekeh.key, ratesState.robSekeh.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.robSekeh.key),
+                    itemRefreshTestTag = "refresh_rob_sekeh_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
@@ -316,6 +344,11 @@ fun MarketRatesCard(
                             ?: ratesState.goldOunce.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.GOLD_OUNCE to live
                     },
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.goldOunce.key),
+                    onRetryClick = { onRefreshItem(ratesState.goldOunce.key, ratesState.goldOunce.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.goldOunce.key, ratesState.goldOunce.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.goldOunce.key),
+                    itemRefreshTestTag = "refresh_gold_ounce_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
 
@@ -331,6 +364,11 @@ fun MarketRatesCard(
                         val live = ratesState.gold18k.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.GOLD_18K to live
                     },
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.gold18k.key),
+                    onRetryClick = { onRefreshItem(ratesState.gold18k.key, ratesState.gold18k.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.gold18k.key, ratesState.gold18k.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.gold18k.key),
+                    itemRefreshTestTag = "refresh_gold_18k_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
@@ -359,6 +397,11 @@ fun MarketRatesCard(
                             ?: ratesState.bitcoin.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.BITCOIN to live
                     },
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.bitcoin.key),
+                    onRetryClick = { onRefreshItem(ratesState.bitcoin.key, ratesState.bitcoin.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.bitcoin.key, ratesState.bitcoin.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.bitcoin.key),
+                    itemRefreshTestTag = "refresh_bitcoin_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
 
@@ -371,10 +414,10 @@ fun MarketRatesCard(
                     titleColor = Color(0xFF0F766E),
                     chartTestTag = null,
                     onChartClick = null,
-                    isLoading = ratesState.isLoading || ratesState.isTetherRefreshing,
-                    onRetryClick = onRefreshTetherOnly,
-                    onItemRefreshClick = onRefreshTetherOnly,
-                    isItemRefreshing = ratesState.isTetherRefreshing,
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.tether.key),
+                    onRetryClick = { onRefreshItem(ratesState.tether.key, ratesState.tether.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.tether.key, ratesState.tether.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.tether.key),
                     itemRefreshTestTag = "refresh_tether_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
@@ -382,7 +425,7 @@ fun MarketRatesCard(
 
             Spacer(modifier = Modifier.height(7.dp))
 
-            // Row 5: GRAM Cryptocurrency (Nobitex) and Brent Crude Oil
+            // Row 5: GRAM Cryptocurrency (TGJU) and Brent Crude Oil
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -404,8 +447,11 @@ fun MarketRatesCard(
                             ?: ratesState.gram.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.GRAM to live
                     },
-                    isLoading = ratesState.isLoading,
-                    onRetryClick = onRefresh,
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.gram.key),
+                    onRetryClick = { onRefreshItem(ratesState.gram.key, ratesState.gram.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.gram.key, ratesState.gram.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.gram.key),
+                    itemRefreshTestTag = "refresh_gram_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
 
@@ -424,6 +470,11 @@ fun MarketRatesCard(
                             ?: ratesState.crudeOil.priceTomans.takeIf { it > 0L }?.toDouble()
                         activeTgjuHistoryAsset = com.example.data.network.TgjuChartAsset.BRENT_OIL to live
                     },
+                    isLoading = ratesState.isLoading || ratesState.isItemRefreshing(ratesState.crudeOil.key),
+                    onRetryClick = { onRefreshItem(ratesState.crudeOil.key, ratesState.crudeOil.title) },
+                    onItemRefreshClick = { onRefreshItem(ratesState.crudeOil.key, ratesState.crudeOil.title) },
+                    isItemRefreshing = ratesState.isItemRefreshing(ratesState.crudeOil.key),
+                    itemRefreshTestTag = "refresh_brent_oil_only_button",
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
@@ -513,8 +564,8 @@ private fun MarketRateColumnItem(
                         }
                         Text(
                             text = enDigits(item.title),
-                            fontSize = 12.5.sp,
-                            lineHeight = 17.sp,
+                            fontSize = if (item.title.length >= 13) 11.5.sp else 12.5.sp,
+                            lineHeight = 16.sp,
                             fontWeight = FontWeight.Black,
                             color = titleColor,
                             maxLines = 2,
@@ -522,61 +573,69 @@ private fun MarketRateColumnItem(
                         )
                     }
 
-                    if (onChartClick != null) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = badgeColor.copy(alpha = 0.16f),
-                            border = BorderStroke(0.9.dp, badgeColor.copy(alpha = 0.55f))
+                    if (onChartClick != null || onItemRefreshClick != null) {
+                        Spacer(modifier = Modifier.width(3.dp))
+                        val refreshBtnSize = if (onChartClick != null) 26.dp else 28.dp
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ShowChart,
-                                    contentDescription = "مشاهده چارت ${item.title}",
-                                    tint = badgeColor,
-                                    modifier = Modifier.size(10.dp)
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Text(
-                                    text = "نمودار",
-                                    fontSize = 9.sp,
-                                    lineHeight = 12.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = badgeColor,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                            if (onChartClick != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = badgeColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.9.dp, badgeColor.copy(alpha = 0.55f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                                            contentDescription = "مشاهده چارت ${item.title}",
+                                            tint = badgeColor,
+                                            modifier = Modifier.size(10.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(2.dp))
+                                        Text(
+                                            text = "نمودار",
+                                            fontSize = 8.5.sp,
+                                            lineHeight = 11.sp,
+                                            fontWeight = FontWeight.Black,
+                                            color = badgeColor,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
-                        }
-                    } else if (onItemRefreshClick != null) {
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = badgeColor.copy(alpha = 0.16f),
-                            border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f)),
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .then(if (itemRefreshTestTag != null) Modifier.testTag(itemRefreshTestTag) else Modifier)
-                                .clickable(enabled = !isItemRefreshing) { onItemRefreshClick() }
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (isItemRefreshing) {
-                                    CircularProgressIndicator(
-                                        color = badgeColor,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = "به‌روزرسانی مستقل ${item.title}",
-                                        tint = badgeColor,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                            if (onItemRefreshClick != null) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = badgeColor.copy(alpha = 0.16f),
+                                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .size(refreshBtnSize)
+                                        .clip(CircleShape)
+                                        .then(if (itemRefreshTestTag != null) Modifier.testTag(itemRefreshTestTag) else Modifier)
+                                        .clickable(enabled = !isItemRefreshing) { onItemRefreshClick() }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (isItemRefreshing) {
+                                            CircularProgressIndicator(
+                                                color = badgeColor,
+                                                strokeWidth = 2.dp,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = "به‌روزرسانی مستقل ${item.title}",
+                                                tint = badgeColor,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -755,13 +814,13 @@ private fun MarketRateColumnItem(
                 }
 
                 val hasAmountDiff = cleanDiffNumber.isNotEmpty()
-                val hasPercent = item.changePercent >= 0.005
+                val hasPercent = item.changePercent >= 0.0001
                 val hasAnyDelta = hasAmountDiff || hasPercent
                 val sign = if (isGreen) "+" else "-"
-                val percentText = if (hasPercent) {
-                    "$sign${String.format(Locale.US, "%.2f", item.changePercent)}%"
-                } else {
-                    ""
+                val percentText = when {
+                    item.changePercent >= 0.01 -> "$sign${String.format(Locale.US, "%.2f", item.changePercent)}%"
+                    item.changePercent >= 0.0001 -> "$sign${String.format(Locale.US, "%.4f", item.changePercent).trimEnd('0').trimEnd('.')}%"
+                    else -> ""
                 }
 
                 if (!hasAnyDelta) {

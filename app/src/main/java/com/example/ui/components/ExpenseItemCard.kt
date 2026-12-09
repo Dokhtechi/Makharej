@@ -48,12 +48,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.ResolvedExpense
+import com.example.ui.theme.LalezarFontFamily
+import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.ScaledDialogContent
 import com.example.ui.theme.appSecondaryTextColor
 import com.example.ui.theme.appTextColor
@@ -86,6 +92,8 @@ fun ExpenseItemCard(
     val hasReceipt = !entity.receiptImagePath.isNullOrBlank()
     var showReceiptPreview by remember { mutableStateOf(false) }
     var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val crispBlackText = if (isDarkSurface) appTextColor(MaterialTheme.colorScheme.onSurface) else Color.Black
 
     val cardBorderColor = when {
         isAnnual -> Color(0xFFF59E0B) // Cheerful Amber Gold
@@ -154,13 +162,17 @@ fun ExpenseItemCard(
 
                     Spacer(modifier = Modifier.width(10.dp))
 
-                    // Title: Takes the full width needed, wraps naturally, never truncated with "..."
+                    // Title: Extra-large, true-bold Lalezar pure black for effortless presbyopia reading
                     Text(
                         text = enDigits(cleanTitle),
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Black,
-                        color = appTextColor(MaterialTheme.colorScheme.onSurface),
-                        lineHeight = 22.sp,
+                        style = TextStyle(
+                            fontFamily = LalezarFontFamily,
+                            fontSize = 21.sp,
+                            lineHeight = 28.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = crispBlackText,
+                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                        ),
                         softWrap = true,
                         modifier = Modifier.weight(1f)
                     )
@@ -224,10 +236,11 @@ fun ExpenseItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Amount in crisp, high-contrast emerald/amber
+                // Amount in crisp, large true-bold typography
                 Text(
                     text = enDigits(PersianDateHelper.formatCurrency(entity.amount)),
-                    fontSize = 16.5.sp,
+                    fontFamily = OutfitFontFamily,
+                    fontSize = 20.sp,
                     fontWeight = FontWeight.Black,
                     color = if (isAnnual) Color(0xFFB45309) else MaterialTheme.colorScheme.primary,
                     softWrap = true
@@ -248,15 +261,19 @@ fun ExpenseItemCard(
                             Icon(
                                 imageVector = Icons.Default.Folder,
                                 contentDescription = null,
-                                tint = if (isAnnual) Color(0xFF78350F) else appTextColor(MaterialTheme.colorScheme.onSurface),
-                                modifier = Modifier.size(scaledDp(13f))
+                                tint = if (isAnnual) Color(0xFF78350F) else crispBlackText,
+                                modifier = Modifier.size(scaledDp(15f))
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Text(
                                 text = enDigits(resolvedExpense.effectiveFolder),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isAnnual) Color(0xFF78350F) else appTextColor(MaterialTheme.colorScheme.onSurface),
+                                style = TextStyle(
+                                    fontFamily = LalezarFontFamily,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isAnnual) Color(0xFF78350F) else crispBlackText,
+                                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                ),
                                 softWrap = true
                             )
                         }
@@ -290,10 +307,11 @@ fun ExpenseItemCard(
                 ) {
                     Text(
                         text = enDigits(cleanNote),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = appTextColor(MaterialTheme.colorScheme.onSurface),
-                        lineHeight = 18.sp,
+                        fontFamily = FontFamily.SansSerif,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = crispBlackText,
+                        lineHeight = 23.sp,
                         softWrap = true,
                         modifier = Modifier.padding(horizontal = scaledDp(10f), vertical = scaledDp(6f))
                     )
@@ -312,15 +330,16 @@ fun ExpenseItemCard(
                     Icon(
                         imageVector = Icons.Default.CalendarToday,
                         contentDescription = null,
-                        tint = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant),
-                        modifier = Modifier.size(scaledDp(13f))
+                        tint = crispBlackText,
+                        modifier = Modifier.size(scaledDp(15f))
                     )
                     Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = enDigits(entity.shamsiDateString),
-                        fontSize = 12.sp,
-                        color = appTextColor(MaterialTheme.colorScheme.onSurface),
-                        fontWeight = FontWeight.Bold
+                        fontFamily = OutfitFontFamily,
+                        fontSize = 15.5.sp,
+                        color = crispBlackText,
+                        fontWeight = FontWeight.Black
                     )
                 }
 

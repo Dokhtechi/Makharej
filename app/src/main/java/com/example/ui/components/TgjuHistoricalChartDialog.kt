@@ -440,7 +440,7 @@ fun TgjuHistoricalChartDialog(
         selectedPointIdx = (nextGlobal - newStart).coerceIn(0, (newEnd - newStart).coerceAtLeast(0))
     }
 
-    val sourceDomainName = if (asset == TgjuChartAsset.GRAM) "nobitex.ir" else "tgju.org"
+    val sourceDomainName = "tgju.org"
     val cacheStatusSubtitle = remember(dataSource, allPoints.size, newlyAddedDays, isSyncingInBackground, sourceDomainName) {
         when {
             isSyncingInBackground && allPoints.isNotEmpty() ->

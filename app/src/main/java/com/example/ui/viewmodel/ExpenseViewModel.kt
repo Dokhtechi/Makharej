@@ -11,7 +11,9 @@ import com.example.data.model.MarketRatesState
 import com.example.data.model.MonthSummary
 import com.example.data.model.NewsArticle
 import com.example.data.model.ResolvedExpense
+import com.example.data.model.TopCryptoRatesState
 import com.example.data.network.MarketRatesService
+import com.example.data.network.TgjuTopCryptoService
 import com.example.data.repository.ExpenseRepository
 import com.example.data.repository.FolderMatcher
 import com.example.data.repository.NewsRepository
@@ -99,6 +101,11 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     private val marketRatesService = MarketRatesService(application)
     private val _marketRates = MutableStateFlow(marketRatesService.getCachedOrDefault())
     val marketRates: StateFlow<MarketRatesState> = _marketRates.asStateFlow()
+
+    // Top 30 Major Cryptocurrencies Live USD Rates Service (tgju.org)
+    private val tgjuTopCryptoService = TgjuTopCryptoService(application)
+    private val _topCryptoRates = MutableStateFlow(tgjuTopCryptoService.getCachedOrDefault())
+    val topCryptoRates: StateFlow<TopCryptoRatesState> = _topCryptoRates.asStateFlow()
 
     // Live News Repository (only latest refresh kept in storage; prior news purged)
     private val newsRepository = NewsRepository(application)
@@ -246,17 +253,76 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshTetherRateOnly(onComplete: ((Boolean) -> Unit)? = null) {
+        refreshSingleMarketRate("nobitex-usdt", onComplete)
+    }
+
+    fun refreshGramRateOnly(onComplete: ((Boolean) -> Unit)? = null) {
+        refreshSingleMarketRate("crypto-gram", onComplete)
+    }
+
+    fun refreshSingleMarketRate(itemKey: String, onComplete: ((Boolean) -> Unit)? = null) {
         viewModelScope.launch(externalServiceExceptionHandler) {
-            if (_marketRates.value.isTetherRefreshing) return@launch
-            _marketRates.value = _marketRates.value.copy(isTetherRefreshing = true)
+            if (_marketRates.value.isItemRefreshing(itemKey)) return@launch
+            val addedKeys = _marketRates.value.refreshingKeys + itemKey
+            _marketRates.value = _marketRates.value.copy(
+                refreshingKeys = addedKeys,
+                isTetherRefreshing = "nobitex-usdt" in addedKeys,
+                isGramRefreshing = "crypto-gram" in addedKeys
+            )
             val (updated, ok) = try {
-                marketRatesService.fetchTetherOnly()
+                marketRatesService.fetchSingleItem(itemKey)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
                 marketRatesService.getCachedOrDefault() to false
             }
-            _marketRates.value = updated.copy(isTetherRefreshing = false)
+            val remainingKeys = _marketRates.value.refreshingKeys - itemKey
+            _marketRates.value = updated.copy(
+                isLoading = _marketRates.value.isLoading,
+                refreshingKeys = remainingKeys,
+                isTetherRefreshing = "nobitex-usdt" in remainingKeys,
+                isGramRefreshing = "crypto-gram" in remainingKeys
+            )
+            onComplete?.invoke(ok)
+        }
+    }
+
+    fun refreshTopCryptoRates(onComplete: ((Boolean) -> Unit)? = null) {
+        viewModelScope.launch(externalServiceExceptionHandler) {
+            if (_topCryptoRates.value.isLoading) return@launch
+            _topCryptoRates.value = _topCryptoRates.value.copy(isLoading = true, errorMessage = null)
+            val updated = try {
+                tgjuTopCryptoService.fetchTop30Rates()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                tgjuTopCryptoService.getCachedOrDefault(
+                    err = "خطا در دریافت قیمت رمزارزها از tgju.org؛ اتصال اینترنت را بررسی کنید."
+                )
+            }
+            _topCryptoRates.value = updated.copy(refreshingSlugs = _topCryptoRates.value.refreshingSlugs)
+            onComplete?.invoke(updated.isSuccess && updated.loadedCount > 0)
+        }
+    }
+
+    fun refreshSingleTopCrypto(slug: String, onComplete: ((Boolean) -> Unit)? = null) {
+        viewModelScope.launch(externalServiceExceptionHandler) {
+            if (_topCryptoRates.value.isItemRefreshing(slug)) return@launch
+            _topCryptoRates.value = _topCryptoRates.value.copy(
+                refreshingSlugs = _topCryptoRates.value.refreshingSlugs + slug
+            )
+            val (updated, ok) = try {
+                tgjuTopCryptoService.fetchSingleCrypto(slug)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                tgjuTopCryptoService.getCachedOrDefault() to false
+            }
+            val remaining = _topCryptoRates.value.refreshingSlugs - slug
+            _topCryptoRates.value = updated.copy(
+                isLoading = _topCryptoRates.value.isLoading,
+                refreshingSlugs = remaining
+            )
             onComplete?.invoke(ok)
         }
     }

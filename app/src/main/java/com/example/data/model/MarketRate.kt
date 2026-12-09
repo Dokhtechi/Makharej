@@ -123,7 +123,7 @@ data class MarketRatesState(
         sourceLabel = "TGJU (tgju.org/coin)"
     ),
     val gram: MarketRateItem = MarketRateItem(
-        key = "nobitex-gram",
+        key = "crypto-gram",
         title = "گرام (GRAM)",
         priceTomans = 0L,
         changePercent = 0.0,
@@ -133,11 +133,18 @@ data class MarketRatesState(
         unitLabel = "دلار",
         displayPriceFormatted = null,
         displayDiffFormatted = null,
-        sourceLabel = "Nobitex (nobitex.ir/price/gram)"
+        sourceLabel = "TGJU (tgju.org/profile/crypto-gram)"
     ),
     val lastUpdateTime: String = "",
     val isLoading: Boolean = false,
     val isTetherRefreshing: Boolean = false,
+    val isGramRefreshing: Boolean = false,
+    val refreshingKeys: Set<String> = emptySet(),
     val isSuccess: Boolean = true,
     val errorMessage: String? = null
-)
+) {
+    fun isItemRefreshing(key: String): Boolean =
+        key in refreshingKeys ||
+            (key == "nobitex-usdt" && isTetherRefreshing) ||
+            (key == "crypto-gram" && isGramRefreshing)
+}

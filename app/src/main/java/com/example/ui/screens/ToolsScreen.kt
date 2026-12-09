@@ -192,6 +192,7 @@ fun ToolsScreen(
     val context = LocalContext.current
     val allExpandedExpenses by viewModel.allExpandedExpenses.collectAsStateWithLifecycle()
     val marketRatesState by viewModel.marketRates.collectAsStateWithLifecycle()
+    val topCryptoRatesState by viewModel.topCryptoRates.collectAsStateWithLifecycle()
     var selectedTool by rememberSaveable { mutableStateOf<ToolSection?>(initialToolSection) }
     var isDropdownExpanded by rememberSaveable { mutableStateOf(initialToolSection == null) }
 
@@ -457,6 +458,53 @@ fun ToolsScreen(
                             "قیمت تتر از نوبیتکس به‌روزرسانی شد"
                         } else {
                             "خطا در دریافت قیمت تتر از نوبیتکس"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRefreshGramOnly = {
+                    viewModel.refreshGramRateOnly { ok ->
+                        val msg = if (ok) {
+                            "قیمت گرام (GRAM) به‌روزرسانی شد"
+                        } else {
+                            "خطا در دریافت قیمت گرام از tgju.org"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRefreshItem = { itemKey, itemTitle ->
+                    viewModel.refreshSingleMarketRate(itemKey) { ok ->
+                        val msg = if (ok) {
+                            "قیمت $itemTitle به‌روزرسانی شد"
+                        } else {
+                            "خطا در دریافت قیمت $itemTitle"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
+
+        // 4. کادر کشویی قیمت لحظه‌ای 30 رمزارز مهم بازار به دلار (تتر) از tgju.org
+        item {
+            com.example.ui.components.TopCryptoRatesCard(
+                state = topCryptoRatesState,
+                onRefreshAll = {
+                    viewModel.refreshTopCryptoRates { ok ->
+                        val msg = if (ok) {
+                            "قیمت لحظه‌ای 30 رمزارز برتر به‌روزرسانی شد"
+                        } else {
+                            "خطا در دریافت قیمت رمزارزها از tgju.org"
+                        }
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onRefreshSingle = { slug, nameFa ->
+                    viewModel.refreshSingleTopCrypto(slug) { ok ->
+                        val msg = if (ok) {
+                            "قیمت $nameFa به‌روزرسانی شد"
+                        } else {
+                            "خطا در دریافت قیمت $nameFa"
                         }
                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                     }

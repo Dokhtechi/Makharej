@@ -823,21 +823,69 @@ class ExampleUnitTest {
     assertEquals(1, btcPts.size)
     assertEquals(92450.0, btcPts[0].price, 0.01)
 
-    val gramUdfJson = """{"s":"ok","t":[1711324800,1795478400],"h":[0.55,0.985],"l":[0.49,0.941],"c":[0.52,0.962]}"""
-    val gramPts = com.example.data.network.TgjuHistoryService.parseNobitexUdfHistoryJson(gramUdfJson)
+    val gramTgjuJson = """{"data":[["2.40","2.35","2.55","2.50","0.10","4.17%","2026/11/23","1405/09/02"],["2.30","2.25","2.45","2.40","0.05","2.13%","2026/11/22","1405/09/01"]]}"""
+    val gramPts = com.example.data.network.TgjuHistoryService.parseSummaryTableJson(
+      gramTgjuJson, com.example.data.network.TgjuChartAsset.GRAM
+    )
     assertEquals(2, gramPts.size)
-    assertEquals(0.52, gramPts.first().price, 0.0001)
-    assertEquals(0.962, gramPts.last().price, 0.0001)
-    assertEquals("nobitex-gram-usdt", com.example.data.network.TgjuChartAsset.GRAM.symbol)
+    assertEquals(2.40, gramPts.first().price, 0.0001)
+    assertEquals(2.50, gramPts.last().price, 0.0001)
+    assertEquals("crypto-gram", com.example.data.network.TgjuChartAsset.GRAM.symbol)
+    assertTrue(com.example.data.network.TgjuChartAsset.GRAM.fallbackSymbols.contains("gram"))
     assertFalse(com.example.data.network.TgjuChartAsset.GRAM.isRialToToman)
     assertTrue(com.example.data.network.TgjuChartAsset.GRAM.isUsdCurrency)
     assertEquals("دلار", com.example.data.network.TgjuChartAsset.GRAM.unitFa)
+
+    val gramFromSummary = com.example.data.network.MarketRatesService.parseGramFromSummaryTableJson(gramTgjuJson)
+    assertNotNull(gramFromSummary)
+    assertEquals("crypto-gram", gramFromSummary?.key)
+    assertEquals("$2.50", gramFromSummary?.displayPriceFormatted)
+    assertEquals(true, gramFromSummary?.isPositiveChange)
+    assertEquals(com.example.data.network.MarketRatesService.TGJU_GRAM_SOURCE_LABEL, gramFromSummary?.sourceLabel)
+
+    // Ensure Rial gold values (e.g. 65,000,000) are never accepted as GRAM USD
+    val fakeGoldRialJson = """{"data":[["65,000,000","64,000,000","66,000,000","65,500,000","500,000","0.7%","2026/11/23","1405/09/02"]]}"""
+    assertTrue(com.example.data.network.TgjuHistoryService.parseSummaryTableJson(fakeGoldRialJson, com.example.data.network.TgjuChartAsset.GRAM).isEmpty())
 
     val gramProfileHtml = """<div><span data-col="info.last_trade.PDrCotVal">0.0342</span><span data-col="info.last_trade.PDrCotVal_diff">-0.0012</span><span data-col="info.last_trade.PDrCotVal_percent">-3.39</span></div>"""
     val gramProfile = com.example.data.network.MarketRatesService.parseGramFromProfileHtml(gramProfileHtml)
     assertNotNull(gramProfile)
     assertEquals("$0.0342", gramProfile?.displayPriceFormatted)
     assertEquals(false, gramProfile?.isPositiveChange)
+
+    // Verify TGJU profile HTML without explicit diff attributes derives real change from 'نرخ روز گذشته'
+    val gramProfilePrevCloseHtml = """
+      <span data-col="info.last_trade.PDrCotVal">1.3500</span>
+      <table><tr><th>نرخ روز گذشته</th><td>1.3000</td></tr></table>
+    """.trimIndent()
+    val gramFromPrevClose = com.example.data.network.MarketRatesService.parseGramFromProfileHtml(gramProfilePrevCloseHtml)
+    assertNotNull(gramFromPrevClose)
+    assertEquals("$1.35", gramFromPrevClose?.displayPriceFormatted)
+    assertEquals("$0.0500", gramFromPrevClose?.displayDiffFormatted)
+    assertTrue(gramFromPrevClose!!.isPositiveChange)
+    assertEquals(3.846, gramFromPrevClose.changePercent, 0.05)
+
+    // Verify applyDeltaFromReferencePrice prevents false "بدون تغییر" when price moves between refreshes
+    val flatGram = com.example.data.model.MarketRateItem(
+      key = "crypto-gram",
+      title = "گرام (GRAM)",
+      priceTomans = 0L,
+      changePercent = 0.0,
+      changeTomans = 0L,
+      isPositiveChange = true,
+      timeFormatted = "",
+      unitLabel = "دلار",
+      displayPriceFormatted = "$0.00255",
+      displayDiffFormatted = null
+    )
+    val enrichedGram = com.example.data.network.MarketRatesService.applyDeltaFromReferencePrice(
+      item = flatGram,
+      currentPrice = 0.00255,
+      referencePrice = 0.00250
+    )
+    assertEquals("$0.00005", enrichedGram.displayDiffFormatted)
+    assertEquals(2.0, enrichedGram.changePercent, 0.01)
+    assertTrue(enrichedGram.isPositiveChange)
 
     val oilJson = """{"data":[["74.10","73.10","74.50","73.45","0.65","0.88%","2026/11/23","1405/09/02"]]}"""
     val oilPts = com.example.data.network.TgjuHistoryService.parseSummaryTableJson(
@@ -1208,12 +1256,13 @@ class ExampleUnitTest {
 
   @Test
   fun testNobitexTetherAndGramParsersAndUdfHistory() {
-    // 1. Default MarketRatesState reflects Nobitex source (Tether in Tomans, GRAM in USD) + independent refresh flag
+    // 1. Default MarketRatesState reflects Nobitex for Tether (Tomans) and TGJU for GRAM (USD, same site as Bitcoin)
     val defaultState = com.example.data.model.MarketRatesState()
     assertEquals("nobitex-usdt", defaultState.tether.key)
     assertEquals("تومان", defaultState.tether.unitLabel)
-    assertEquals("nobitex-gram", defaultState.gram.key)
+    assertEquals("crypto-gram", defaultState.gram.key)
     assertEquals("دلار", defaultState.gram.unitLabel)
+    assertTrue(defaultState.gram.sourceLabel.contains("tgju.org"))
     assertFalse(defaultState.isTetherRefreshing)
 
     // 2. Nobitex /market/stats JSON (usdt-rls in Tomans, gram-usdt in USD)
@@ -1731,6 +1780,97 @@ class ExampleUnitTest {
       "   "
     )
     assertEquals(withNew, blank)
+  }
+
+  @Test
+  fun testTop30CryptoTgjuParsingAndCatalog() {
+    val specs = com.example.data.network.TgjuTopCryptoService.TOP_30_SPECS
+    assertEquals(30, specs.size)
+    assertEquals(30, specs.map { it.slug }.distinct().size)
+    assertEquals(30, specs.map { it.symbol }.distinct().size)
+    assertTrue(specs.any { it.symbol == "BTC" && it.slug == "crypto-bitcoin" })
+    assertTrue(specs.any { it.symbol == "GRAM" && it.slug == "crypto-gram" })
+    assertTrue(specs.any { it.symbol == "SOL" && it.slug == "crypto-solana" })
+    assertTrue(specs.any { it.symbol == "SHIB" && it.slug == "crypto-shiba-inu" })
+
+    // 1. AJAX JSON parsing ignores -irr entries and parses USD prices including micro-priced coins
+    val sampleAjaxJson = """
+      {
+        "current": {
+          "crypto-bitcoin": { "p": "95,420.50", "d": "1,240.00", "dp": "1.32", "dt": "high" },
+          "crypto-tether-irr": { "p": "920,000", "d": "5,000", "dp": "0.55", "dt": "high" },
+          "crypto-tether": { "p": "1.00", "d": "0.0002", "dp": "0.02", "dt": "high" },
+          "crypto-solana": { "p": "184.75", "d": "6.10", "dp": "3.19", "dt": "low" },
+          "crypto-shiba-inu": { "p": "0.0000185", "d": "0.0000005", "dp": "2.78", "dt": "high" },
+          "crypto-gram": { "p": "0.00142", "d": "0", "dp": "0", "pc": "0.00135" }
+        }
+      }
+    """.trimIndent()
+
+    val ajaxParsed = com.example.data.network.TgjuTopCryptoService.parseFromTgjuAjaxJson(sampleAjaxJson)
+    assertEquals(5, ajaxParsed.size)
+    assertEquals(95_420.50, ajaxParsed["crypto-bitcoin"]!!.priceUsd, 0.01)
+    assertTrue(ajaxParsed["crypto-bitcoin"]!!.isPositive)
+    assertEquals(1.00, ajaxParsed["crypto-tether"]!!.priceUsd, 0.001)
+    assertEquals(184.75, ajaxParsed["crypto-solana"]!!.priceUsd, 0.01)
+    assertFalse(ajaxParsed["crypto-solana"]!!.isPositive)
+    assertEquals(0.0000185, ajaxParsed["crypto-shiba-inu"]!!.priceUsd, 1e-8)
+    // Gram derives real change from pc when d/dp are 0
+    assertTrue(ajaxParsed["crypto-gram"]!!.changePercent > 5.0)
+    assertTrue(ajaxParsed["crypto-gram"]!!.isPositive)
+
+    // 2. HTML table parsing from tgju.org/crypto extracts both slug-matched & symbol-matched rows and skips IRR rows
+    val sampleCryptoHtml = """
+      <table>
+        <tr data-market-row="crypto-ethereum" data-price="3,125.40">
+          <td>اتریوم (ETH)</td>
+          <td class="nf">3,125.40</td>
+          <td><span class="high">2.45%</span></td>
+        </tr>
+        <tr data-market-row="crypto-tether-irr" data-price="920,000">
+          <td>تتر ریالی</td>
+          <td class="nf">920,000</td>
+        </tr>
+        <tr>
+          <td><a href="/profile/crypto-cardano">کاردانو (ADA)</a></td>
+          <td>$0.845</td>
+          <td><span class="low">-1.75%</span></td>
+        </tr>
+      </table>
+    """.trimIndent()
+
+    val htmlParsed = com.example.data.network.TgjuTopCryptoService.parseFromTgjuCryptoHtml(sampleCryptoHtml)
+    assertEquals(2, htmlParsed.size)
+    assertEquals(3_125.40, htmlParsed["crypto-ethereum"]!!.priceUsd, 0.01)
+    assertTrue(htmlParsed["crypto-ethereum"]!!.isPositive)
+    assertEquals(0.845, htmlParsed["crypto-cardano"]!!.priceUsd, 0.001)
+    assertFalse(htmlParsed["crypto-cardano"]!!.isPositive)
+    assertNull(htmlParsed["crypto-tether"])
+
+    // 3. Widget API response.indicators array parsing (api.tgju.org/v1/widget/tmp)
+    val sampleWidgetJson = """
+      {
+        "response": {
+          "indicators": [
+            { "name": "crypto-ripple", "p": "2.48", "d": "0.12", "dp": "5.08", "dt": "high" },
+            { "name": "crypto-tether-irr", "p": "920,000", "d": "1,000", "dp": "0.11", "dt": "high" },
+            { "name": "crypto-dogecoin", "p": "0.3125", "d": "0.008", "dp": "2.50", "dt": "low" }
+          ]
+        }
+      }
+    """.trimIndent()
+    val widgetParsed = com.example.data.network.TgjuTopCryptoService.parseFromTgjuWidgetJson(sampleWidgetJson)
+    assertEquals(2, widgetParsed.size)
+    assertEquals(2.48, widgetParsed["crypto-ripple"]!!.priceUsd, 0.001)
+    assertTrue(widgetParsed["crypto-ripple"]!!.isPositive)
+    assertEquals(0.3125, widgetParsed["crypto-dogecoin"]!!.priceUsd, 0.0001)
+    assertFalse(widgetParsed["crypto-dogecoin"]!!.isPositive)
+
+    // 4. Adaptive USD formatting preserves precision for micro-priced coins
+    assertEquals("$95,420.50", com.example.data.network.TgjuTopCryptoService.formatUsdPrice(95_420.50))
+    assertEquals("$0.8450", com.example.data.network.TgjuTopCryptoService.formatUsdPrice(0.845))
+    assertEquals("$0.00142", com.example.data.network.TgjuTopCryptoService.formatUsdPrice(0.00142))
+    assertEquals("$0.0000185", com.example.data.network.TgjuTopCryptoService.formatUsdPrice(0.0000185))
   }
 }
 

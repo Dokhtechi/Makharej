@@ -111,8 +111,8 @@ enum class TgjuChartAsset(
         maxPlausiblePrice = 500_000.0
     ),
     GRAM(
-        symbol = "nobitex-gram-usdt",
-        fallbackSymbols = listOf("GRAMUSDT", "1000GRAMUSDT"),
+        symbol = "crypto-gram",
+        fallbackSymbols = listOf("crypto-gram-ton", "gram", "crypto-toncoin"),
         titleFa = "رمزارز گرام (GRAM)",
         unitFa = "دلار",
         isRialToToman = false,
@@ -120,7 +120,7 @@ enum class TgjuChartAsset(
         showDecimals = true,
         accentHex = 0xFF0284C7,
         minPlausiblePrice = 0.000001,
-        maxPlausiblePrice = 100_000.0
+        maxPlausiblePrice = 10_000.0
     ),
     BRENT_OIL(
         symbol = "oil_brent",
@@ -393,12 +393,6 @@ object TgjuHistoryService {
         deltaLength: Int,
         nowMs: Long
     ): List<TgjuHistoryPoint> {
-        if (asset == TgjuChartAsset.GRAM) {
-            return fetchNobitexHistoryWindow(
-                fromSec = ((nowMs - (deltaLength.toLong() * ONE_DAY_MS)) / 1000L).coerceAtLeast(START_1390_EPOCH_MS / 1000L),
-                toSec = nowMs / 1000L + 86400L
-            )
-        }
         val symbolsToTry = listOf(asset.symbol) + asset.fallbackSymbols
         for (sym in symbolsToTry) {
             try {
@@ -415,16 +409,13 @@ object TgjuHistoryService {
     }
 
     /**
-     * One-time deep historical extraction from TGJU (or Nobitex UDF for GRAM) back to Shamsi year 1390.
+     * One-time deep historical extraction from TGJU back to Shamsi year 1390.
      * Requests up to 6,000 rows on page 1 and automatically paginates if capped per page.
      */
     private fun fetchFullHistoryFrom1390FromNetwork(
         asset: TgjuChartAsset,
         nowMs: Long
     ): List<TgjuHistoryPoint> {
-        if (asset == TgjuChartAsset.GRAM) {
-            return fetchFullNobitexGramHistoryFrom1390(nowMs)
-        }
         val symbolsToTry = listOf(asset.symbol) + asset.fallbackSymbols
         val targetOldestMs = START_1390_EPOCH_MS
         var bestPoints: List<TgjuHistoryPoint> = emptyList()
@@ -1023,6 +1014,9 @@ object TgjuHistoryService {
 
         val divisor = if (asset.isRialToToman) 10.0 else 1.0
         val price = closeVal / divisor
+        if (asset == TgjuChartAsset.GRAM && (price < asset.minPlausiblePrice || price > asset.maxPlausiblePrice)) {
+            return null
+        }
         val high = (highVal ?: closeVal) / divisor
         val low = (lowVal ?: closeVal) / divisor
 

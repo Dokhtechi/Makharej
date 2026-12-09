@@ -113,6 +113,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -123,6 +125,7 @@ import coil.compose.AsyncImage
 import com.example.data.model.ExpenseEntity
 import com.example.data.repository.FolderMatcher
 import com.example.ui.screens.AnnualCommitmentsEmbeddedCard
+import com.example.ui.theme.LalezarFontFamily
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.ScaledDialogContent
 import com.example.ui.theme.appSecondaryTextColor
@@ -560,6 +563,8 @@ fun AddExpenseBottomSheet(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
+            val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+
             // Title Field
             OutlinedTextField(
                 value = title,
@@ -570,6 +575,13 @@ fun AddExpenseBottomSheet(
                     }
                 },
                 label = { Text("عنوان هزینه (مثال: بنزین، سوپرمارکت، بیمه ماشین)") },
+                textStyle = TextStyle(
+                    fontFamily = LalezarFontFamily,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isDark) Color.White else Color.Black,
+                    platformStyle = PlatformTextStyle(includeFontPadding = false)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("expense_title_input"),
@@ -581,7 +593,6 @@ fun AddExpenseBottomSheet(
             Spacer(modifier = Modifier.height(8.dp))
 
             // Vibrant, uniform 2-column Card for "آیتم‌های پیشنهادی"
-            val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -597,7 +608,7 @@ fun AddExpenseBottomSheet(
                     else Color(0xFF0EA5E9).copy(alpha = 0.35f)
                 )
             ) {
-                Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 11.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp)) {
                     // Header: Title and + Add Item button
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -686,8 +697,8 @@ fun AddExpenseBottomSheet(
                                     val index = indexed.index
                                     val suggestion = indexed.value
                                     val isSelected = title == suggestion
-                                    val style = remember(suggestion, index, isDark) {
-                                        resolveSuggestionCardStyle(suggestion, index, isDark)
+                                    val style = remember(suggestion, index) {
+                                        resolveSuggestionCardStyle(suggestion, index, isDark = false)
                                     }
 
                                     if (isReorderingOnScreen) {
@@ -698,11 +709,11 @@ fun AddExpenseBottomSheet(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight()
-                                                .heightIn(min = scaledDp(56f))
+                                                .heightIn(min = scaledDp(66f))
                                                 .clip(RoundedCornerShape(14.dp))
                                         ) {
                                             Column(
-                                                modifier = Modifier.padding(horizontal = scaledDp(8f), vertical = scaledDp(6f)),
+                                                modifier = Modifier.padding(horizontal = scaledDp(7f), vertical = scaledDp(6f)),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.SpaceBetween
                                             ) {
@@ -713,10 +724,14 @@ fun AddExpenseBottomSheet(
                                                 ) {
                                                     Text(
                                                         text = suggestion,
-                                                        fontSize = 11.sp,
-                                                        lineHeight = 15.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color.Black,
+                                                        style = TextStyle(
+                                                            fontFamily = LalezarFontFamily,
+                                                            fontSize = 17.5.sp,
+                                                            lineHeight = 22.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.Black,
+                                                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                        ),
                                                         textAlign = TextAlign.Start,
                                                         softWrap = true,
                                                         modifier = Modifier.weight(1f)
@@ -845,10 +860,10 @@ fun AddExpenseBottomSheet(
                                             }
                                         }
                                     } else {
-                                        // Normal mode: Uniform symmetric gradient card with category icon & vibrant styling
+                                        // Normal mode: High-contrast pastel card with larger pure-black text for effortless readability
                                         val gradientColors = if (isSelected) {
                                             listOf(
-                                                style.accent.copy(alpha = if (isDark) 0.45f else 0.24f),
+                                                style.accent.copy(alpha = 0.24f),
                                                 style.bgEnd
                                             )
                                         } else {
@@ -865,7 +880,7 @@ fun AddExpenseBottomSheet(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .fillMaxHeight()
-                                                .heightIn(min = scaledDp(54f))
+                                                .heightIn(min = scaledDp(66f))
                                                 .clip(RoundedCornerShape(14.dp))
                                                 .testTag("suggestion_card_$index")
                                                 .clickable {
@@ -885,32 +900,36 @@ fun AddExpenseBottomSheet(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     modifier = Modifier
                                                         .fillMaxSize()
-                                                        .padding(start = scaledDp(6f), end = scaledDp(2f), top = scaledDp(7f), bottom = scaledDp(7f))
+                                                        .padding(start = scaledDp(5f), end = scaledDp(2f), top = scaledDp(8f), bottom = scaledDp(8f))
                                                 ) {
                                                     // Category Icon Badge
                                                     Surface(
                                                         shape = CircleShape,
-                                                        color = if (isSelected) style.accent else style.accent.copy(alpha = if (isDark) 0.26f else 0.16f),
-                                                        modifier = Modifier.size(scaledDp(22f))
+                                                        color = if (isSelected) style.accent else style.accent.copy(alpha = 0.16f),
+                                                        modifier = Modifier.size(scaledDp(20f))
                                                     ) {
                                                         Box(contentAlignment = Alignment.Center) {
                                                             Icon(
                                                                 imageVector = if (isSelected) Icons.Default.Check else style.icon,
                                                                 contentDescription = null,
                                                                 tint = if (isSelected) Color.White else style.accent,
-                                                                modifier = Modifier.size(scaledDp(12.5f))
+                                                                modifier = Modifier.size(scaledDp(12f))
                                                             )
                                                         }
                                                     }
 
-                                                    Spacer(modifier = Modifier.width(5.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
 
                                                     Text(
                                                         text = suggestion,
-                                                        fontSize = 11.sp,
-                                                        lineHeight = 15.sp,
-                                                        fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.Bold,
-                                                        color = Color.Black,
+                                                        style = TextStyle(
+                                                            fontFamily = LalezarFontFamily,
+                                                            fontSize = 19.sp,
+                                                            lineHeight = 24.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.Black,
+                                                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                        ),
                                                         textAlign = TextAlign.Start,
                                                         softWrap = true,
                                                         modifier = Modifier.weight(1f)
@@ -920,7 +939,7 @@ fun AddExpenseBottomSheet(
                                                     Box(
                                                         contentAlignment = Alignment.Center,
                                                         modifier = Modifier
-                                                            .width(30.dp)
+                                                            .width(24.dp)
                                                             .height(38.dp)
                                                             .clip(CircleShape)
                                                             .clickable {
@@ -1862,9 +1881,13 @@ fun AddExpenseBottomSheet(
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = item,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = appTextColor(MaterialTheme.colorScheme.onSurface)
+                                            style = TextStyle(
+                                                fontFamily = LalezarFontFamily,
+                                                fontSize = 18.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.White else Color.Black,
+                                                platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                            )
                                         )
                                     }
 

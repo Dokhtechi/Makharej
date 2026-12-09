@@ -65,8 +65,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,6 +85,7 @@ import com.example.ui.components.GroupedExpenseDropdownCard
 import com.example.ui.components.ModernBarChart
 import com.example.ui.components.MonthlyTrendsBarChart
 import com.example.ui.components.PersianDatePickerDialog
+import com.example.ui.theme.LalezarFontFamily
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.appSecondaryTextColor
 import com.example.ui.theme.appTextColor
@@ -1231,11 +1235,18 @@ fun ReportsScreen(
                                                             .background(folderColor)
                                                     )
                                                     Spacer(modifier = Modifier.width(10.dp))
+                                                    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                                                    val crispBlack = if (isDarkSurface) appTextColor(MaterialTheme.colorScheme.onSurface) else Color.Black
                                                     Text(
                                                         text = folder.folderName,
-                                                        fontSize = 14.5.sp,
-                                                        fontWeight = FontWeight.Black,
-                                                        color = appTextColor(MaterialTheme.colorScheme.onSurface),
+                                                        style = TextStyle(
+                                                            fontFamily = LalezarFontFamily,
+                                                            fontSize = 19.5.sp,
+                                                            lineHeight = 25.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = crispBlack,
+                                                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                        ),
                                                         maxLines = 2,
                                                         softWrap = true
                                                     )
@@ -1256,9 +1267,12 @@ fun ReportsScreen(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
+                                                val isDarkRowSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                                                val crispRowBlack = if (isDarkRowSurface) appTextColor(MaterialTheme.colorScheme.onSurface) else Color.Black
                                                 Text(
                                                     text = enDigits(PersianDateHelper.formatCurrency(folder.totalAmount)),
-                                                    fontSize = 15.sp,
+                                                    fontFamily = OutfitFontFamily,
+                                                    fontSize = 17.5.sp,
                                                     fontWeight = FontWeight.Black,
                                                     color = folderColor,
                                                     maxLines = 1,
@@ -1267,9 +1281,9 @@ fun ReportsScreen(
 
                                                 Text(
                                                     text = enDigits("${folder.itemCount} تراکنش • ${folder.percentage.toInt()}% از کل"),
-                                                    fontSize = 11.5.sp,
+                                                    fontSize = 13.5.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant),
+                                                    color = crispRowBlack,
                                                     maxLines = 1,
                                                     softWrap = false
                                                 )

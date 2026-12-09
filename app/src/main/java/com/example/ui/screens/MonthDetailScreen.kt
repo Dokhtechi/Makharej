@@ -1,6 +1,14 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,23 +18,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowForward
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
@@ -35,11 +45,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,17 +59,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.ExpenseEntity
+import com.example.data.repository.FolderMatcher
 import com.example.ui.components.CurrentMonthExpenseGrouper
 import com.example.ui.components.ExpenseItemCard
-import com.example.ui.components.GroupedExpenseDropdownCard
-import com.example.ui.components.ModernBarChart
-import androidx.compose.foundation.layout.heightIn
+import com.example.ui.theme.LalezarFontFamily
 import com.example.ui.theme.OutfitFontFamily
 import com.example.ui.theme.appSecondaryTextColor
 import com.example.ui.theme.appTextColor
@@ -93,8 +105,13 @@ fun MonthDetailScreen(
     }
     val groupedDisplayedItems = remember(displayedItems) {
         CurrentMonthExpenseGrouper.groupExpenses(displayedItems)
+            .sortedByDescending { it.totalAmount }
     }
     var expandedGroupKeys by rememberSaveable { mutableStateOf(listOf<String>()) }
+    var barAnimationPlayed by remember { mutableStateOf(false) }
+    LaunchedEffect(groupedDisplayedItems) {
+        barAnimationPlayed = true
+    }
 
     LazyColumn(
         modifier = modifier
@@ -414,232 +431,387 @@ fun MonthDetailScreen(
             }
         }
 
-        // Dedicated Bar Chart for This Month's Folders
+        // Unified Interactive Bar Chart + Itemized Registered Expenses Card
         item {
-            val folders = monthSummary?.folderSummaries ?: emptyList()
-            ModernBarChart(
-                folders = folders,
-                title = "نمودار میله‌ای هزینه‌های $monthName"
+            val folderSummaries = monthSummary?.folderSummaries ?: emptyList()
+            val fallbackPalette = listOf(
+                Color(0xFF059669),
+                Color(0xFF0284C7),
+                Color(0xFF7C3AED),
+                Color(0xFFD97706),
+                Color(0xFFE11D48),
+                Color(0xFF0D9488),
+                Color(0xFF4F46E5),
+                Color(0xFFDB2777)
             )
-        }
+            val totalDisplayedAmount = groupedDisplayedItems.sumOf { it.totalAmount }.coerceAtLeast(1L)
+            val maxGroupAmount = groupedDisplayedItems.maxOfOrNull { it.totalAmount }?.coerceAtLeast(1L) ?: 1L
+            val allExpanded = groupedDisplayedItems.isNotEmpty() &&
+                groupedDisplayedItems.all { expandedGroupKeys.contains(it.groupKey) }
 
-        // Folder breakdown details list
-        item {
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("month_unified_chart_and_expenses_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "تفکیک مستقل جمع هر پوشه در $monthName:",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = appTextColor(MaterialTheme.colorScheme.onSurface)
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    val folders = monthSummary?.folderSummaries ?: emptyList()
-                    if (folders.isEmpty()) {
-                        Text(
-                            text = "پوشه‌ای برای نمایش وجود ندارد.",
-                            fontSize = 12.sp,
-                            color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant)
-                        )
-                    } else {
-                        folders.forEach { f ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(scaledDp(16f))
+                ) {
+                    // Unified Card Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.size(scaledDp(36f))
                             ) {
-                                // Line 1: Color dot + Full folder title (no truncation or collision)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(9.dp)
-                                            .clip(CircleShape)
-                                            .background(Color(f.colorHex))
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = f.folderName,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = appTextColor(MaterialTheme.colorScheme.onSurface),
-                                        maxLines = 2,
-                                        softWrap = true,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.BarChart,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(scaledDp(22f))
                                     )
                                 }
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                val cardTitle = if (selectedDayFilter != null) {
+                                    "نمودار و ریز هزینه‌های روز ${selectedDayFilter!!} $monthName"
+                                } else {
+                                    "نمودار میله‌ای و ریز هزینه‌های $monthName"
+                                }
+                                Text(
+                                    text = enDigits(cardTitle),
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = appTextColor(MaterialTheme.colorScheme.onSurface),
+                                    maxLines = 2,
+                                    softWrap = true
+                                )
+                                val countLabel = if (groupedDisplayedItems.size == displayedItems.size) {
+                                    "${displayedItems.size} مورد"
+                                } else {
+                                    "${groupedDisplayedItems.size} دسته (${displayedItems.size} مورد)"
+                                }
+                                Text(
+                                    text = enDigits("$countLabel • برای مشاهده ریز هزینه‌ها روی هر ردیف بزنید"),
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant),
+                                    softWrap = true
+                                )
+                            }
+                        }
 
-                                Spacer(modifier = Modifier.height(2.5.dp))
+                        if (groupedDisplayedItems.isNotEmpty()) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        expandedGroupKeys = if (allExpanded) {
+                                            emptyList()
+                                        } else {
+                                            groupedDisplayedItems.map { it.groupKey }
+                                        }
+                                    }
+                                    .testTag("month_toggle_all_expenses_button")
+                            ) {
+                                Text(
+                                    text = if (allExpanded) "بستن همه" else "باز کردن همه",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
 
-                                // Line 2: Amount and percentage slightly below the label
-                                Row(
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    if (groupedDisplayedItems.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(vertical = scaledDp(22f), horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Default.ReceiptLong,
+                                    contentDescription = null,
+                                    tint = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant),
+                                    modifier = Modifier.size(scaledDp(32f))
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                val emptyMsg = if (selectedDayFilter != null) {
+                                    "در روز ${selectedDayFilter!!} $monthName هزینه‌ای ثبت نشده است"
+                                } else {
+                                    "هزینه‌ای در این ماه ثبت نشده است"
+                                }
+                                Text(
+                                    text = enDigits(emptyMsg),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = appTextColor(MaterialTheme.colorScheme.onSurface)
+                                )
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            groupedDisplayedItems.forEachIndexed { index, group ->
+                                val isExpanded = expandedGroupKeys.contains(group.groupKey)
+                                val matchedSummary = folderSummaries.find { summary ->
+                                    FolderMatcher.isSameFolder(summary.folderName, group.effectiveFolder) ||
+                                        FolderMatcher.isSameFolder(summary.folderName, group.displayTitle)
+                                }
+                                val barColor = matchedSummary?.let { Color(it.colorHex) }
+                                    ?: if (group.isAnnual) Color(0xFFD97706)
+                                    else fallbackPalette[index % fallbackPalette.size]
+                                val percentage = (group.totalAmount.toDouble() / totalDisplayedAmount.toDouble() * 100.0)
+                                val targetRatio = (group.totalAmount.toFloat() / maxGroupAmount.toFloat()).coerceIn(0.04f, 1f)
+                                val animatedProgress by animateFloatAsState(
+                                    targetValue = if (barAnimationPlayed) targetRatio else 0f,
+                                    animationSpec = tween(
+                                        durationMillis = 600 + (index * 55).coerceAtMost(450),
+                                        easing = FastOutSlowInEasing
+                                    ),
+                                    label = "unified_bar_${group.groupKey}"
+                                )
+
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = if (isExpanded) {
+                                        barColor.copy(alpha = 0.06f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isExpanded) 1.3.dp else 0.8.dp,
+                                        color = if (isExpanded) barColor.copy(alpha = 0.55f)
+                                        else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                    ),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 17.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .testTag("unified_month_group_${group.groupKey}")
                                 ) {
-                                    Text(
-                                        text = "مجموع هزینه:",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant)
-                                    )
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = enDigits(PersianDateHelper.formatCurrency(f.totalAmount)),
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = enDigits("(${f.percentage.toInt()}%)"),
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant)
-                                        )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 9.dp)
+                                    ) {
+                                        // Interactive Bar Header (tap to expand/collapse itemized expenses)
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    expandedGroupKeys = if (isExpanded) {
+                                                        expandedGroupKeys - group.groupKey
+                                                    } else {
+                                                        expandedGroupKeys + group.groupKey
+                                                    }
+                                                }
+                                        ) {
+                                            // Line 1: Color Dot + Category Name + Annual badge + Count pill + Chevron
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(9.dp)
+                                                            .clip(CircleShape)
+                                                            .background(barColor)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(7.dp))
+                                                    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                                                    val crispLabelColor = if (isDarkSurface) appTextColor(MaterialTheme.colorScheme.onSurface) else Color.Black
+                                                    Text(
+                                                        text = enDigits(group.displayTitle),
+                                                        style = TextStyle(
+                                                            fontFamily = LalezarFontFamily,
+                                                            fontSize = 19.5.sp,
+                                                            lineHeight = 25.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = crispLabelColor,
+                                                            platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                                        ),
+                                                        maxLines = 2,
+                                                        softWrap = true,
+                                                        modifier = Modifier.weight(1f, fill = false)
+                                                    )
+                                                    if (group.isAnnual) {
+                                                        Spacer(modifier = Modifier.width(5.dp))
+                                                        Surface(
+                                                            shape = RoundedCornerShape(4.dp),
+                                                            color = Color(0xFFFEF3C7)
+                                                        ) {
+                                                            Text(
+                                                                text = "سرشکن سالانه",
+                                                                color = Color(0xFF92400E),
+                                                                fontSize = 9.sp,
+                                                                fontWeight = FontWeight.Black,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+
+                                                Spacer(modifier = Modifier.width(6.dp))
+
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = barColor.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            text = enDigits("${group.items.size} مورد"),
+                                                            fontSize = 11.5.sp,
+                                                            fontWeight = FontWeight.Black,
+                                                            color = barColor,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(2.dp))
+                                                    Icon(
+                                                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                        contentDescription = if (isExpanded) "بستن ریز هزینه‌ها" else "مشاهده ریز هزینه‌ها",
+                                                        tint = barColor,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(4.dp))
+
+                                            // Line 2: Total Amount & Share Percentage
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                val isDarkAmountSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                                                val crispPctColor = if (isDarkAmountSurface) appTextColor(MaterialTheme.colorScheme.onSurface) else Color.Black
+                                                Text(
+                                                    text = enDigits(PersianDateHelper.formatCurrency(group.totalAmount)),
+                                                    fontFamily = OutfitFontFamily,
+                                                    fontSize = 17.5.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                                Text(
+                                                    text = enDigits("(${percentage.toInt()}%)"),
+                                                    fontFamily = OutfitFontFamily,
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = crispPctColor
+                                                )
+                                            }
+
+                                            Spacer(modifier = Modifier.height(4.dp))
+
+                                            // Line 3: Animated Horizontal Bar Track
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(7.dp)
+                                                    .clip(RoundedCornerShape(3.5.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth(animatedProgress)
+                                                        .fillMaxHeight()
+                                                        .clip(RoundedCornerShape(3.5.dp))
+                                                        .background(barColor)
+                                                )
+                                            }
+                                        }
+
+                                        // Expanded Itemized Transactions right underneath this bar
+                                        AnimatedVisibility(
+                                            visible = isExpanded,
+                                            enter = expandVertically() + fadeIn(),
+                                            exit = shrinkVertically() + fadeOut()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                HorizontalDivider(color = barColor.copy(alpha = 0.28f))
+                                                group.items.forEach { resolvedItem ->
+                                                    ExpenseItemCard(
+                                                        resolvedExpense = resolvedItem,
+                                                        onDeleteClick = { viewModel.deleteExpense(resolvedItem.entity) },
+                                                        onEditClick = { onEditExpense(resolvedItem.entity) }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.08f))
                         }
                     }
-                }
-            }
-        }
 
-        // Action button to add an expense in this month
-        item {
-            Button(
-                onClick = { onAddExpenseInMonth(monthIndex) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = scaledDp(48f)),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(scaledDp(18f))
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "ثبت هزینه جدید برای $monthName",
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-            }
-        }
+                    Spacer(modifier = Modifier.height(14.dp))
 
-        // Direct Itemized Transactions in this month
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val headerTitle = if (selectedDayFilter != null)
-                    "هزینه‌های روز ${selectedDayFilter!!} $monthName"
-                else
-                    "ریز هزینه‌های ثبت‌شده $monthName"
-
-                Text(
-                    text = enDigits(headerTitle),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Black,
-                    color = appTextColor(MaterialTheme.colorScheme.onSurface),
-                    softWrap = true,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                val countLabel = if (groupedDisplayedItems.size == displayedItems.size) {
-                    "${displayedItems.size} مورد"
-                } else {
-                    "${groupedDisplayedItems.size} دسته (${displayedItems.size} مورد)"
-                }
-                Text(
-                    text = enDigits(countLabel),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant)
-                )
-            }
-        }
-
-        if (groupedDisplayedItems.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                ) {
-                    Column(
+                    // Action button to add an expense in this month (integrated cleanly at bottom of unified card)
+                    Button(
+                        onClick = { onAddExpenseInMonth(monthIndex) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(scaledDp(20f)),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .heightIn(min = scaledDp(48f))
+                            .testTag("add_month_expense_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.ReceiptLong,
+                            imageVector = Icons.Default.Add,
                             contentDescription = null,
-                            tint = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant),
-                            modifier = Modifier.size(scaledDp(32f))
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(scaledDp(18f))
                         )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val emptyMsg = if (selectedDayFilter != null)
-                            "در روز ${selectedDayFilter!!} $monthName هزینه‌ای ثبت نشده است"
-                        else
-                            "هزینه مستقیمی در این ماه ثبت نشده است"
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = enDigits(emptyMsg),
-                            fontSize = 12.5.sp,
+                            text = "ثبت هزینه جدید برای $monthName",
+                            color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
-                            color = appTextColor(MaterialTheme.colorScheme.onSurface)
+                            fontSize = 14.sp
                         )
                     }
-                }
-            }
-        } else {
-            items(
-                items = groupedDisplayedItems,
-                key = { group ->
-                    if (!group.isAnnual && group.items.size == 1) "month_single_${group.items.first().entity.id}"
-                    else "month_group_${group.groupKey}"
-                }
-            ) { group ->
-                if (!group.isAnnual && group.items.size == 1) {
-                    val singleItem = group.items.first()
-                    ExpenseItemCard(
-                        resolvedExpense = singleItem,
-                        onDeleteClick = { viewModel.deleteExpense(singleItem.entity) },
-                        onEditClick = { onEditExpense(singleItem.entity) }
-                    )
-                } else {
-                    val isExpanded = expandedGroupKeys.contains(group.groupKey)
-                    GroupedExpenseDropdownCard(
-                        group = group,
-                        isExpanded = isExpanded,
-                        onToggleExpand = {
-                            expandedGroupKeys = if (isExpanded) {
-                                expandedGroupKeys - group.groupKey
-                            } else {
-                                expandedGroupKeys + group.groupKey
-                            }
-                        },
-                        onEditItem = onEditExpense,
-                        onDeleteItem = { entity -> viewModel.deleteExpense(entity) }
-                    )
                 }
             }
         }
