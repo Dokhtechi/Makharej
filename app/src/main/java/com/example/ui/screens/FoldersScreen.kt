@@ -233,14 +233,15 @@ fun FoldersScreen(
 
                                 Spacer(modifier = Modifier.width(10.dp))
 
-                                // Folder Title (Fully visible, wraps if long)
+                                // Folder Title (Fully visible, wraps if long without squeezing badge)
                                 Text(
                                     text = folder.folderName,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Black,
                                     color = appTextColor(MaterialTheme.colorScheme.onSurface),
                                     maxLines = 2,
-                                    softWrap = true
+                                    softWrap = true,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
 
                                 if (isAnnual) {
@@ -255,7 +256,9 @@ fun FoldersScreen(
                                             text = "سالانه",
                                             color = Color(0xFFB45309),
                                             fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Black
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }

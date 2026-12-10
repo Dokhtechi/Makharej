@@ -6,101 +6,176 @@ import com.example.data.model.IranianProverb
 import com.example.data.model.IranianProverbUiState
 
 /**
- * Pure state snapshot for the non-repeating 730-proverb launch progression & bookmark engine.
+ * Pure state snapshot for the offline 730-proverb read-counter, cycle, and bookmark engine.
+ *
+ * [readIds] strictly tracks ONLY proverbs the user actively opened/read in the current cycle.
+ * [currentId] is the proverb currently presented in the floating popup. If [currentId] is NOT in
+ * [readIds], relaunching the app keeps showing the exact same unread proverb without consuming it.
  */
 data class ProverbProgressSnapshot(
     val currentId: Int,
-    val seenIds: Set<Int>,
+    val readIds: Set<Int>,
     val cycleNumber: Int,
     val bookmarkedIds: Set<Int>
-)
+) {
+    val isCurrentRead: Boolean
+        get() = currentId in readIds
+}
 
 /**
- * Deterministic, JVM-testable progression engine guaranteeing all 730 proverbs appear
- * without repetition across 730 launches before resetting for the next cycle.
+ * Deterministic, JVM-testable engine guaranteeing:
+ * 1. Merely displaying or closing the floating popup NEVER consumes a proverb or increments [readIds].
+ * 2. Opening/expanding/reading marks the proverb as read in [readIds].
+ * 3. On the next app launch, if [currentId] was already read, the engine advances to the next unread
+ *    proverb (still keeping it unread until the user opens it). If [currentId] was NOT read, it stays
+ *    pinned on the exact same unread proverb.
+ * 4. Only after all 730 proverbs are actually read does the cycle advance to [cycleNumber] + 1.
  */
 object ProverbCycleEngine {
 
-    fun advanceForNewLaunch(
+    fun resolveForAppLaunch(
         previous: ProverbProgressSnapshot?,
         allProverbs: List<IranianProverb> = IranianProverbsRegistry.allProverbs
     ): ProverbProgressSnapshot {
         if (allProverbs.isEmpty()) {
             return ProverbProgressSnapshot(
                 currentId = 1,
-                seenIds = emptySet(),
+                readIds = emptySet(),
                 cycleNumber = 1,
                 bookmarkedIds = previous?.bookmarkedIds ?: emptySet()
             )
         }
+
         val validIds = allProverbs.map { it.id }.toSet()
         val preservedBookmarks = (previous?.bookmarkedIds ?: emptySet()).intersect(validIds)
 
         if (previous == null) {
-            val firstId = allProverbs.first().id
+            // First launch ever: present proverb #1 as UNREAD (readIds stays empty until user opens it)
             return ProverbProgressSnapshot(
-                currentId = firstId,
-                seenIds = setOf(firstId),
+                currentId = allProverbs.first().id,
+                readIds = emptySet(),
                 cycleNumber = 1,
                 bookmarkedIds = preservedBookmarks
             )
         }
 
-        val cleanedSeen = previous.seenIds.intersect(validIds)
+        val cleanedRead = previous.readIds.intersect(validIds)
         val currentCycle = previous.cycleNumber.coerceAtLeast(1)
+        val validCurrentId = if (previous.currentId in validIds) previous.currentId else allProverbs.first().id
 
-        val nextUnseen = allProverbs.firstOrNull { it.id !in cleanedSeen }
-        return if (nextUnseen != null) {
+        // Rule: If the currently queued proverb was NOT read in the previous session,
+        // keep showing the EXACT same unread proverb without consuming anything.
+        if (validCurrentId !in cleanedRead) {
+            return ProverbProgressSnapshot(
+                currentId = validCurrentId,
+                readIds = cleanedRead,
+                cycleNumber = currentCycle,
+                bookmarkedIds = preservedBookmarks
+            )
+        }
+
+        // Previous proverb WAS read -> queue the next unread proverb (still unread until user opens it!)
+        val nextUnread = allProverbs.firstOrNull { it.id !in cleanedRead }
+        return if (nextUnread != null) {
             ProverbProgressSnapshot(
-                currentId = nextUnseen.id,
-                seenIds = cleanedSeen + nextUnseen.id,
+                currentId = nextUnread.id,
+                readIds = cleanedRead,
                 cycleNumber = currentCycle,
                 bookmarkedIds = preservedBookmarks
             )
         } else {
-            // Full 730-proverb cycle completed: start next cycle cleanly from ID 1.
-            val restartId = allProverbs.first().id
+            // All 730 proverbs were actually read -> begin next cycle from ID 1 as unread
             ProverbProgressSnapshot(
-                currentId = restartId,
-                seenIds = setOf(restartId),
+                currentId = allProverbs.first().id,
+                readIds = emptySet(),
                 cycleNumber = currentCycle + 1,
                 bookmarkedIds = preservedBookmarks
             )
         }
     }
 
-    fun stepNext(
+    /**
+     * Marks the currently displayed proverb as read when the user explicitly expands the popup
+     * or opens the reader dialog. Idempotent (opening the same proverb twice won't double-count).
+     */
+    fun markCurrentAsRead(
         snapshot: ProverbProgressSnapshot,
         allProverbs: List<IranianProverb> = IranianProverbsRegistry.allProverbs
     ): ProverbProgressSnapshot {
         if (allProverbs.isEmpty()) return snapshot
-        val currentIndex = allProverbs.indexOfFirst { it.id == snapshot.currentId }.let {
-            if (it >= 0) it else 0
-        }
-        val nextProverb = allProverbs[(currentIndex + 1) % allProverbs.size]
-        return markViewed(snapshot, nextProverb.id, allProverbs.size)
+        if (snapshot.currentId in snapshot.readIds) return snapshot
+        return snapshot.copy(readIds = snapshot.readIds + snapshot.currentId)
     }
 
-    fun stepPrevious(
+    /**
+     * Explicitly moves to the next proverb during active reading.
+     * Prefers the next unread proverb in the cycle; wraps to a new cycle if all 730 are read.
+     */
+    fun stepNextWhileReading(
         snapshot: ProverbProgressSnapshot,
         allProverbs: List<IranianProverb> = IranianProverbsRegistry.allProverbs
     ): ProverbProgressSnapshot {
         if (allProverbs.isEmpty()) return snapshot
-        val currentIndex = allProverbs.indexOfFirst { it.id == snapshot.currentId }.let {
-            if (it >= 0) it else 0
+        val ensuredRead = snapshot.readIds + snapshot.currentId
+
+        // If all 730 have been read, start next cycle at #1 and mark #1 read since user actively requested it
+        if (ensuredRead.size >= allProverbs.size) {
+            val firstId = allProverbs.first().id
+            return snapshot.copy(
+                currentId = firstId,
+                readIds = setOf(firstId),
+                cycleNumber = snapshot.cycleNumber + 1
+            )
         }
+
+        val currentIndex = allProverbs.indexOfFirst { it.id == snapshot.currentId }.coerceAtLeast(0)
+        // Find next unread proverb starting after currentIndex (wrapping around)
+        val total = allProverbs.size
+        var chosen: IranianProverb? = null
+        for (offset in 1..total) {
+            val candidate = allProverbs[(currentIndex + offset) % total]
+            if (candidate.id !in ensuredRead) {
+                chosen = candidate
+                break
+            }
+        }
+        val target = chosen ?: allProverbs[(currentIndex + 1) % total]
+        return snapshot.copy(
+            currentId = target.id,
+            readIds = ensuredRead + target.id
+        )
+    }
+
+    /**
+     * Moves to the previous proverb sequentially while actively reading and ensures it is marked read.
+     */
+    fun stepPreviousWhileReading(
+        snapshot: ProverbProgressSnapshot,
+        allProverbs: List<IranianProverb> = IranianProverbsRegistry.allProverbs
+    ): ProverbProgressSnapshot {
+        if (allProverbs.isEmpty()) return snapshot
+        val currentIndex = allProverbs.indexOfFirst { it.id == snapshot.currentId }.coerceAtLeast(0)
         val prevIndex = if (currentIndex == 0) allProverbs.lastIndex else currentIndex - 1
         val prevProverb = allProverbs[prevIndex]
-        return markViewed(snapshot, prevProverb.id, allProverbs.size)
+        return snapshot.copy(
+            currentId = prevProverb.id,
+            readIds = snapshot.readIds + prevProverb.id
+        )
     }
 
-    fun selectProverb(
+    /**
+     * Selects a specific proverb from the archive/favorites and marks it read.
+     */
+    fun selectProverbWhileReading(
         snapshot: ProverbProgressSnapshot,
         proverbId: Int,
         allProverbs: List<IranianProverb> = IranianProverbsRegistry.allProverbs
     ): ProverbProgressSnapshot {
         if (allProverbs.none { it.id == proverbId }) return snapshot
-        return markViewed(snapshot, proverbId, allProverbs.size)
+        return snapshot.copy(
+            currentId = proverbId,
+            readIds = snapshot.readIds + proverbId
+        )
     }
 
     fun toggleBookmark(snapshot: ProverbProgressSnapshot, proverbId: Int): ProverbProgressSnapshot {
@@ -110,26 +185,6 @@ object ProverbCycleEngine {
             snapshot.bookmarkedIds + proverbId
         }
         return snapshot.copy(bookmarkedIds = updated)
-    }
-
-    private fun markViewed(
-        snapshot: ProverbProgressSnapshot,
-        targetId: Int,
-        totalSize: Int
-    ): ProverbProgressSnapshot {
-        val updatedSeen = snapshot.seenIds + targetId
-        return if (updatedSeen.size > totalSize) {
-            snapshot.copy(
-                currentId = targetId,
-                seenIds = setOf(targetId),
-                cycleNumber = snapshot.cycleNumber + 1
-            )
-        } else {
-            snapshot.copy(
-                currentId = targetId,
-                seenIds = updatedSeen
-            )
-        }
     }
 }
 
@@ -144,30 +199,46 @@ class ProverbRepository(context: Context) {
     @Volatile
     private var cachedSnapshot: ProverbProgressSnapshot? = null
 
-    fun advanceOnAppLaunch(): IranianProverbUiState {
+    /**
+     * Called once per app launch. Does NOT consume the displayed proverb unless/until
+     * the user actively expands or opens it to read.
+     */
+    fun loadForAppLaunch(): IranianProverbUiState {
         val stored = loadStoredSnapshot()
-        val advanced = ProverbCycleEngine.advanceForNewLaunch(stored)
-        saveSnapshot(advanced)
-        return toUiState(advanced)
+        val resolved = ProverbCycleEngine.resolveForAppLaunch(stored)
+        saveSnapshot(resolved)
+        return toUiState(resolved)
     }
 
-    fun moveToNext(): IranianProverbUiState {
+    /**
+     * Called ONLY when the user expands the floating popup or opens the full reader.
+     */
+    fun markCurrentAsRead(): IranianProverbUiState {
         val current = getOrLoadSnapshot()
-        val next = ProverbCycleEngine.stepNext(current)
+        val updated = ProverbCycleEngine.markCurrentAsRead(current)
+        if (updated != current) {
+            saveSnapshot(updated)
+        }
+        return toUiState(updated)
+    }
+
+    fun moveToNextWhileReading(): IranianProverbUiState {
+        val current = getOrLoadSnapshot()
+        val next = ProverbCycleEngine.stepNextWhileReading(current)
         saveSnapshot(next)
         return toUiState(next)
     }
 
-    fun moveToPrevious(): IranianProverbUiState {
+    fun moveToPreviousWhileReading(): IranianProverbUiState {
         val current = getOrLoadSnapshot()
-        val prev = ProverbCycleEngine.stepPrevious(current)
+        val prev = ProverbCycleEngine.stepPreviousWhileReading(current)
         saveSnapshot(prev)
         return toUiState(prev)
     }
 
-    fun selectById(proverbId: Int): IranianProverbUiState {
+    fun selectByIdWhileReading(proverbId: Int): IranianProverbUiState {
         val current = getOrLoadSnapshot()
-        val updated = ProverbCycleEngine.selectProverb(current, proverbId)
+        val updated = ProverbCycleEngine.selectProverbWhileReading(current, proverbId)
         saveSnapshot(updated)
         return toUiState(updated)
     }
@@ -180,7 +251,7 @@ class ProverbRepository(context: Context) {
     }
 
     private fun getOrLoadSnapshot(): ProverbProgressSnapshot {
-        return cachedSnapshot ?: loadStoredSnapshot() ?: ProverbCycleEngine.advanceForNewLaunch(null).also {
+        return cachedSnapshot ?: loadStoredSnapshot() ?: ProverbCycleEngine.resolveForAppLaunch(null).also {
             saveSnapshot(it)
         }
     }
@@ -189,11 +260,11 @@ class ProverbRepository(context: Context) {
         if (!prefs.contains(KEY_CURRENT_ID)) return null
         val currentId = prefs.getInt(KEY_CURRENT_ID, 1)
         val cycleNumber = prefs.getInt(KEY_CYCLE_NUMBER, 1).coerceAtLeast(1)
-        val seenIds = decodeIdSet(prefs.getString(KEY_SEEN_IDS, ""))
+        val readIds = decodeIdSet(prefs.getString(KEY_READ_IDS, ""))
         val bookmarkedIds = decodeIdSet(prefs.getString(KEY_BOOKMARKED_IDS, ""))
         return ProverbProgressSnapshot(
             currentId = currentId,
-            seenIds = seenIds,
+            readIds = readIds,
             cycleNumber = cycleNumber,
             bookmarkedIds = bookmarkedIds
         ).also { cachedSnapshot = it }
@@ -204,7 +275,7 @@ class ProverbRepository(context: Context) {
         prefs.edit()
             .putInt(KEY_CURRENT_ID, snapshot.currentId)
             .putInt(KEY_CYCLE_NUMBER, snapshot.cycleNumber)
-            .putString(KEY_SEEN_IDS, encodeIdSet(snapshot.seenIds))
+            .putString(KEY_READ_IDS, encodeIdSet(snapshot.readIds))
             .putString(KEY_BOOKMARKED_IDS, encodeIdSet(snapshot.bookmarkedIds))
             .apply()
     }
@@ -216,7 +287,8 @@ class ProverbRepository(context: Context) {
             currentProverb = proverb,
             totalCount = IranianProverbsRegistry.allProverbs.size,
             cycleNumber = snapshot.cycleNumber,
-            seenCount = snapshot.seenIds.size.coerceAtMost(IranianProverbsRegistry.allProverbs.size),
+            readCount = snapshot.readIds.size.coerceAtMost(IranianProverbsRegistry.allProverbs.size),
+            isCurrentRead = snapshot.isCurrentRead,
             bookmarkedIds = snapshot.bookmarkedIds
         )
     }
@@ -236,9 +308,9 @@ class ProverbRepository(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "iranian_proverbs_prefs"
-        private const val KEY_CURRENT_ID = "current_proverb_id"
-        private const val KEY_SEEN_IDS = "seen_proverb_ids"
-        private const val KEY_CYCLE_NUMBER = "proverb_cycle_number"
+        private const val KEY_CURRENT_ID = "current_proverb_id_v2"
+        private const val KEY_READ_IDS = "read_proverb_ids_v2"
+        private const val KEY_CYCLE_NUMBER = "proverb_cycle_number_v2"
         private const val KEY_BOOKMARKED_IDS = "bookmarked_proverb_ids"
     }
 }

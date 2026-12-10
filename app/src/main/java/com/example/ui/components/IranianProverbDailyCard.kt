@@ -210,6 +210,7 @@ fun IranianProverbDailyCard(
                                 fontFamily = VazirmatnFontFamily,
                                 color = colorScheme.onSecondaryContainer,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
@@ -470,12 +471,12 @@ fun IranianProverbEntertainmentBannerCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -490,19 +491,27 @@ fun IranianProverbEntertainmentBannerCard(
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = VazirmatnFontFamily,
                         fontWeight = FontWeight.ExtraBold,
-                        color = colorScheme.onSurface
+                        color = colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                 }
+
                 Surface(
                     color = colorScheme.primary.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        text = "${state.seenCount.toPersianDigits()}/${state.totalCount.toPersianDigits()}",
+                        text = "معنی، کاربرد و داستان پیدایش ۷۳۰ مثل اصیل",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = VazirmatnFontFamily,
+                        fontWeight = FontWeight.Bold,
                         color = colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
             }
@@ -528,18 +537,22 @@ fun IranianProverbEntertainmentBannerCard(
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("proverb_banner_read_button"),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.MenuBook,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "داستان مثل امروز",
                         fontFamily = VazirmatnFontFamily,
-                        fontSize = 12.5.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -549,18 +562,22 @@ fun IranianProverbEntertainmentBannerCard(
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("proverb_banner_search_button"),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "جستجو و آرشیو",
                         fontFamily = VazirmatnFontFamily,
-                        fontSize = 12.5.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }

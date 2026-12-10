@@ -214,7 +214,9 @@ fun MarketRatesCard(
                             text = "تلاش مجدد",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color(0xFFDC2626)
+                            color = Color(0xFFDC2626),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

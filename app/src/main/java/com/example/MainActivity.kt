@@ -306,45 +306,69 @@ fun ExpenseTrackerApp(
             .fillMaxSize()
             .windowInsetsPadding(WindowInsets.safeDrawing),
         topBar = {
-            TopAppBar(
-                title = {
+            androidx.compose.material3.Surface(
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 58.dp)
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     Text(
                         text = "مدیریت مالی و هزینه‌ها",
                         fontWeight = FontWeight.Black,
-                        fontSize = 18.sp,
-                        color = com.example.ui.theme.appTextColor(MaterialTheme.colorScheme.onBackground)
+                        fontSize = 14.5.sp,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        color = com.example.ui.theme.appTextColor(MaterialTheme.colorScheme.onBackground),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp)
                     )
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
-                ),
-                actions = {
+
+                    // Compact glowing «ضرب‌المثل روز» box right beside Settings icon (zero overlap with title)
+                    if (currentTab == ScreenTab.DASHBOARD && proverbState.currentProverb != null) {
+                        com.example.ui.components.IranianProverbTopGlowingPill(
+                            isExpanded = proverbState.isFloatingExpanded,
+                            onClick = { viewModel.toggleFloatingProverbExpanded() }
+                        )
+                    }
+
                     // Settings button with reset option
                     IconButton(
                         onClick = { showSettingsDialog = true },
-                        modifier = Modifier.testTag("settings_button")
+                        modifier = Modifier
+                            .size(width = 42.dp, height = 48.dp)
+                            .testTag("settings_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Settings,
                             contentDescription = "تنظیمات",
-                            tint = MaterialTheme.colorScheme.onBackground
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
 
                     // Theme toggle button
                     IconButton(
                         onClick = onToggleTheme,
-                        modifier = Modifier.testTag("toggle_theme_button")
+                        modifier = Modifier
+                            .size(width = 42.dp, height = 48.dp)
+                            .testTag("toggle_theme_button")
                     ) {
                         Icon(
                             imageVector = if (isDarkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
                             contentDescription = "تغییر تم",
-                            tint = MaterialTheme.colorScheme.onBackground
+                            tint = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
-            )
+            }
         },
         bottomBar = {
             AnimatedVisibility(
@@ -651,6 +675,27 @@ fun ExpenseTrackerApp(
                         )
                     }
                 }
+            }
+
+            // Draggable floating «ضرب‌المثل روز ایرانی» popup — opens ONLY when user taps the glowing top pill
+            if (
+                currentTab == ScreenTab.DASHBOARD &&
+                proverbState.isFloatingExpanded &&
+                !isImeVisible &&
+                !showAddBottomSheet &&
+                !showVoiceExpenseDialog &&
+                !proverbState.isReaderDialogOpen &&
+                !proverbState.isCatalogDialogOpen
+            ) {
+                com.example.ui.components.IranianProverbFloatingOverlay(
+                    state = proverbState,
+                    onClose = { viewModel.collapseFloatingProverb() },
+                    onNextProverb = { viewModel.nextProverb() },
+                    onPreviousProverb = { viewModel.previousProverb() },
+                    onToggleBookmark = { viewModel.toggleCurrentProverbBookmark() },
+                    onOpenFullReader = { viewModel.openProverbReader() },
+                    onOpenCatalog = { tab -> viewModel.openProverbCatalog(tab) }
+                )
             }
 
             // Compact Up-Arrow tab docked at bottom-center when bottom nav bar is collapsed

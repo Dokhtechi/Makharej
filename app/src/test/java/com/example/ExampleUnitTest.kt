@@ -1906,31 +1906,66 @@ class ExampleUnitTest {
     assertTrue(formatted.contains(proverbs.first().originStory))
     assertTrue(formatted.contains(proverbs.first().source))
 
-    // Verify 730 launches produce 730 unique non-repeating proverbs and wrap cleanly to cycle 2 on launch 731
+    // Verify strict non-consumption semantics:
+    // 1. First launch queues proverb #1 as UNREAD (readIds is empty)
+    val firstLaunch = com.example.data.proverbs.ProverbCycleEngine.resolveForAppLaunch(null, proverbs)
+    assertEquals(1, firstLaunch.cycleNumber)
+    assertEquals(1, firstLaunch.currentId)
+    assertTrue("First launch must NOT mark proverb as read", firstLaunch.readIds.isEmpty())
+    assertFalse(firstLaunch.isCurrentRead)
+
+    // 2. Relaunching after merely showing or closing without opening keeps the EXACT SAME unread proverb #1
+    val secondLaunchUnread = com.example.data.proverbs.ProverbCycleEngine.resolveForAppLaunch(firstLaunch, proverbs)
+    assertEquals(1, secondLaunchUnread.currentId)
+    assertTrue("Closing without reading must NOT increment read counter", secondLaunchUnread.readIds.isEmpty())
+    assertFalse(secondLaunchUnread.isCurrentRead)
+
+    // 3. Opening/expanding marks #1 as read once (idempotent — repeated open does not double count)
+    val afterOpen1 = com.example.data.proverbs.ProverbCycleEngine.markCurrentAsRead(secondLaunchUnread, proverbs)
+    assertEquals(setOf(1), afterOpen1.readIds)
+    assertTrue(afterOpen1.isCurrentRead)
+    val afterOpen1Again = com.example.data.proverbs.ProverbCycleEngine.markCurrentAsRead(afterOpen1, proverbs)
+    assertEquals(setOf(1), afterOpen1Again.readIds)
+
+    // 4. Next launch AFTER reading #1 queues #2 as UNREAD
+    val nextLaunchAfterRead = com.example.data.proverbs.ProverbCycleEngine.resolveForAppLaunch(afterOpen1Again, proverbs)
+    assertEquals(2, nextLaunchAfterRead.currentId)
+    assertEquals(setOf(1), nextLaunchAfterRead.readIds)
+    assertFalse(nextLaunchAfterRead.isCurrentRead)
+
+    // 5. Complete full 730-proverb cycle (launch -> user opens/reads) with zero repeats
     var snapshot: com.example.data.proverbs.ProverbProgressSnapshot? = null
-    val shownInCycle1 = mutableSetOf<Int>()
+    val readInCycle1 = mutableSetOf<Int>()
     repeat(730) {
-      snapshot = com.example.data.proverbs.ProverbCycleEngine.advanceForNewLaunch(snapshot, proverbs)
-      assertEquals(1, snapshot!!.cycleNumber)
-      assertTrue("Repeated proverb ID ${snapshot!!.currentId} in cycle 1", shownInCycle1.add(snapshot!!.currentId))
+      val launched = com.example.data.proverbs.ProverbCycleEngine.resolveForAppLaunch(snapshot, proverbs)
+      assertEquals(1, launched.cycleNumber)
+      assertFalse("Queued proverb ID ${launched.currentId} must start unread", launched.isCurrentRead)
+      assertTrue("Repeated proverb ID ${launched.currentId} in cycle 1", readInCycle1.add(launched.currentId))
+      snapshot = com.example.data.proverbs.ProverbCycleEngine.markCurrentAsRead(launched, proverbs)
+      assertTrue(snapshot!!.isCurrentRead)
     }
-    assertEquals(730, shownInCycle1.size)
+    assertEquals(730, readInCycle1.size)
+    assertEquals(730, snapshot!!.readIds.size)
 
     // Toggle bookmark and confirm it is preserved across cycle reset
     snapshot = com.example.data.proverbs.ProverbCycleEngine.toggleBookmark(snapshot!!, 1)
     assertTrue(1 in snapshot!!.bookmarkedIds)
 
-    val launch731 = com.example.data.proverbs.ProverbCycleEngine.advanceForNewLaunch(snapshot, proverbs)
+    // 6. Launch 731 after all 730 are read wraps cleanly to cycle 2 with #1 queued UNREAD
+    val launch731 = com.example.data.proverbs.ProverbCycleEngine.resolveForAppLaunch(snapshot, proverbs)
     assertEquals(2, launch731.cycleNumber)
-    assertEquals(1, launch731.seenIds.size)
+    assertTrue("New cycle starts with 0 read until user opens #1", launch731.readIds.isEmpty())
     assertEquals(1, launch731.currentId)
+    assertFalse(launch731.isCurrentRead)
     assertTrue("Bookmarks must survive cycle reset", 1 in launch731.bookmarkedIds)
 
-    // Verify circular prev/next navigation
-    val prevFrom1 = com.example.data.proverbs.ProverbCycleEngine.stepPrevious(launch731, proverbs)
+    // 7. Verify circular prev/next navigation while actively reading marks navigated proverbs read
+    val prevFrom1 = com.example.data.proverbs.ProverbCycleEngine.stepPreviousWhileReading(launch731, proverbs)
     assertEquals(730, prevFrom1.currentId)
-    val nextFrom730 = com.example.data.proverbs.ProverbCycleEngine.stepNext(prevFrom1, proverbs)
+    assertTrue(730 in prevFrom1.readIds)
+    val nextFrom730 = com.example.data.proverbs.ProverbCycleEngine.stepNextWhileReading(prevFrom1, proverbs)
     assertEquals(1, nextFrom730.currentId)
+    assertTrue(1 in nextFrom730.readIds)
   }
 }
 

@@ -502,7 +502,8 @@ fun GroupedExpenseDropdownCard(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = cardBorderColor,
-                            softWrap = true
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Spacer(modifier = Modifier.width(2.dp))
                         Icon(

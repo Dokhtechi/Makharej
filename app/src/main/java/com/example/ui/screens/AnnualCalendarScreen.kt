@@ -406,7 +406,9 @@ fun CompactMonthCard(
                             text = "جاری",
                             color = Color.White,
                             fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Black
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

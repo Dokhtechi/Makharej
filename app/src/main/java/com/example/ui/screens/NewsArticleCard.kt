@@ -300,12 +300,14 @@ fun NewsArticleCard(
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = srcColor.copy(alpha = 0.12f),
-                        border = BorderStroke(1.dp, srcColor.copy(alpha = 0.35f))
+                        border = BorderStroke(1.dp, srcColor.copy(alpha = 0.35f)),
+                        modifier = Modifier.weight(1f, fill = false)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
@@ -321,7 +323,10 @@ fun NewsArticleCard(
                                 text = article.source.displayName,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = srcColor
+                                color = srcColor,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -335,6 +340,9 @@ fun NewsArticleCard(
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = categoryColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                         )
                     }
@@ -373,6 +381,8 @@ fun NewsArticleCard(
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

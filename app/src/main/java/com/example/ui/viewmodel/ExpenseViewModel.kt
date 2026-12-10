@@ -143,15 +143,64 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     val entertainmentDownloadState: StateFlow<com.example.data.model.EntertainmentDownloadState> =
         entertainmentRepository.downloadState
 
-    // Offline «ضرب‌المثل روز ایرانی» Repository (730 unique proverbs, advances on every launch)
+    // Offline «ضرب‌المثل روز ایرانی» Repository (730 unique proverbs, consumed ONLY when user reads/opens)
     private val proverbRepository = ProverbRepository(application)
-    private val _proverbState = MutableStateFlow(proverbRepository.advanceOnAppLaunch())
+    private val _proverbState = MutableStateFlow(proverbRepository.loadForAppLaunch())
     val proverbState: StateFlow<IranianProverbUiState> = _proverbState.asStateFlow()
 
-    fun openProverbReader() {
+    /**
+     * Toggles the floating proverb popup between compact and expanded drawer states.
+     * Expanding counts the queued proverb as read (advancing the offline 730-proverb read counter).
+     * Collapsing back to compact mode does not consume any additional proverb.
+     */
+    fun toggleFloatingProverbExpanded() {
+        val currentUi = _proverbState.value
+        if (!currentUi.isFloatingExpanded) {
+            val updated = proverbRepository.markCurrentAsRead()
+            _proverbState.value = updated.copy(
+                isFloatingDismissedForSession = currentUi.isFloatingDismissedForSession,
+                isFloatingExpanded = true,
+                isReaderDialogOpen = currentUi.isReaderDialogOpen,
+                isCatalogDialogOpen = currentUi.isCatalogDialogOpen,
+                catalogInitialTab = currentUi.catalogInitialTab
+            )
+        } else {
+            _proverbState.value = currentUi.copy(isFloatingExpanded = false)
+        }
+    }
+
+    /**
+     * Collapses the opened floating proverb popup cleanly back to the compact top pill.
+     */
+    fun collapseFloatingProverb() {
+        _proverbState.value = _proverbState.value.copy(isFloatingExpanded = false)
+    }
+
+    /**
+     * Closes the floating proverb popup for the current app session only (memory-only).
+     * Never marks an unread proverb as read and never decrements the 730-proverb pool;
+     * relaunching the app will show the floating popup again with the same unread proverb.
+     */
+    fun dismissFloatingProverbForSession() {
         _proverbState.value = _proverbState.value.copy(
+            isFloatingDismissedForSession = true,
+            isFloatingExpanded = false
+        )
+    }
+
+    fun restoreFloatingProverb() {
+        _proverbState.value = _proverbState.value.copy(isFloatingDismissedForSession = false)
+    }
+
+    fun openProverbReader() {
+        val currentUi = _proverbState.value
+        val updated = proverbRepository.markCurrentAsRead()
+        _proverbState.value = updated.copy(
+            isFloatingDismissedForSession = currentUi.isFloatingDismissedForSession,
+            isFloatingExpanded = currentUi.isFloatingExpanded,
             isReaderDialogOpen = true,
-            isCatalogDialogOpen = false
+            isCatalogDialogOpen = false,
+            catalogInitialTab = currentUi.catalogInitialTab
         )
     }
 
@@ -161,8 +210,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun nextProverb() {
         val currentUi = _proverbState.value
-        val updated = proverbRepository.moveToNext()
+        val updated = proverbRepository.moveToNextWhileReading()
         _proverbState.value = updated.copy(
+            isFloatingDismissedForSession = currentUi.isFloatingDismissedForSession,
+            isFloatingExpanded = currentUi.isFloatingExpanded,
             isReaderDialogOpen = currentUi.isReaderDialogOpen,
             isCatalogDialogOpen = currentUi.isCatalogDialogOpen,
             catalogInitialTab = currentUi.catalogInitialTab
@@ -171,8 +222,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun previousProverb() {
         val currentUi = _proverbState.value
-        val updated = proverbRepository.moveToPrevious()
+        val updated = proverbRepository.moveToPreviousWhileReading()
         _proverbState.value = updated.copy(
+            isFloatingDismissedForSession = currentUi.isFloatingDismissedForSession,
+            isFloatingExpanded = currentUi.isFloatingExpanded,
             isReaderDialogOpen = currentUi.isReaderDialogOpen,
             isCatalogDialogOpen = currentUi.isCatalogDialogOpen,
             catalogInitialTab = currentUi.catalogInitialTab
@@ -188,6 +241,8 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         val currentUi = _proverbState.value
         val updated = proverbRepository.toggleBookmark(proverbId)
         _proverbState.value = updated.copy(
+            isFloatingDismissedForSession = currentUi.isFloatingDismissedForSession,
+            isFloatingExpanded = currentUi.isFloatingExpanded,
             isReaderDialogOpen = currentUi.isReaderDialogOpen,
             isCatalogDialogOpen = currentUi.isCatalogDialogOpen,
             catalogInitialTab = currentUi.catalogInitialTab
@@ -207,10 +262,14 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun selectProverbFromCatalog(proverb: IranianProverb) {
-        val updated = proverbRepository.selectById(proverb.id)
+        val currentUi = _proverbState.value
+        val updated = proverbRepository.selectByIdWhileReading(proverb.id)
         _proverbState.value = updated.copy(
+            isFloatingDismissedForSession = currentUi.isFloatingDismissedForSession,
+            isFloatingExpanded = currentUi.isFloatingExpanded,
             isCatalogDialogOpen = false,
-            isReaderDialogOpen = true
+            isReaderDialogOpen = true,
+            catalogInitialTab = currentUi.catalogInitialTab
         )
     }
 

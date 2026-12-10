@@ -59,6 +59,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -513,15 +514,21 @@ fun NewsScreen(
                     text = enDigits("نمایش ${filteredNews.size} خبر از پایگاه‌های منتخب"),
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
-                    color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant)
+                    color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
 
                 if (selectedCategory != NewsCategory.ALL || selectedSource != null) {
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "پاکسازی فیلترها",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
                             .clickable {

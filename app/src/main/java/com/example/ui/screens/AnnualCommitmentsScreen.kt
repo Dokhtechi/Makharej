@@ -156,7 +156,10 @@ fun AnnualCommitmentsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.Shield,
                                 contentDescription = null,
@@ -171,6 +174,7 @@ fun AnnualCommitmentsScreen(
                                 color = Color(0xFF92400E)
                             )
                         }
+                        Spacer(modifier = Modifier.width(6.dp))
 
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -283,7 +287,8 @@ fun AnnualCommitmentsScreen(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     color = appSecondaryTextColor(MaterialTheme.colorScheme.onSurfaceVariant),
-                    softWrap = true
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

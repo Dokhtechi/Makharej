@@ -686,7 +686,9 @@ private fun InstallmentItemRow(
                                 fontWeight = FontWeight.Bold,
                                 color = bankBadgeText,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                softWrap = true
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -801,7 +803,8 @@ private fun InstallmentItemRow(
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = reminderTextColor,
-                                softWrap = true
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         if (item.isNotificationEnabled) {
@@ -810,7 +813,8 @@ private fun InstallmentItemRow(
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = reminderTextColor,
-                                softWrap = true
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -854,7 +858,8 @@ private fun InstallmentItemRow(
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Black,
                     color = if (isFullyPaid) (if (isDark) Color(0xFF34D399) else Color(0xFF059669)) else (if (isDark) Color(0xFFFDA4AF) else Color(0xFFE11D48)),
-                    softWrap = true
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
