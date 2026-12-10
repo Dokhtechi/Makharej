@@ -10,6 +10,10 @@ import com.example.data.model.FolderSummary
 import com.example.data.model.MarketRatesState
 import com.example.data.model.MonthSummary
 import com.example.data.model.NewsArticle
+import com.example.data.model.IranianProverb
+import com.example.data.model.IranianProverbUiState
+import com.example.data.model.ProverbCatalogTab
+import com.example.data.proverbs.ProverbRepository
 import com.example.data.model.ResolvedExpense
 import com.example.data.model.TopCryptoRatesState
 import com.example.data.network.MarketRatesService
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -137,6 +142,77 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         )
     val entertainmentDownloadState: StateFlow<com.example.data.model.EntertainmentDownloadState> =
         entertainmentRepository.downloadState
+
+    // Offline «ضرب‌المثل روز ایرانی» Repository (730 unique proverbs, advances on every launch)
+    private val proverbRepository = ProverbRepository(application)
+    private val _proverbState = MutableStateFlow(proverbRepository.advanceOnAppLaunch())
+    val proverbState: StateFlow<IranianProverbUiState> = _proverbState.asStateFlow()
+
+    fun openProverbReader() {
+        _proverbState.value = _proverbState.value.copy(
+            isReaderDialogOpen = true,
+            isCatalogDialogOpen = false
+        )
+    }
+
+    fun dismissProverbReader() {
+        _proverbState.value = _proverbState.value.copy(isReaderDialogOpen = false)
+    }
+
+    fun nextProverb() {
+        val currentUi = _proverbState.value
+        val updated = proverbRepository.moveToNext()
+        _proverbState.value = updated.copy(
+            isReaderDialogOpen = currentUi.isReaderDialogOpen,
+            isCatalogDialogOpen = currentUi.isCatalogDialogOpen,
+            catalogInitialTab = currentUi.catalogInitialTab
+        )
+    }
+
+    fun previousProverb() {
+        val currentUi = _proverbState.value
+        val updated = proverbRepository.moveToPrevious()
+        _proverbState.value = updated.copy(
+            isReaderDialogOpen = currentUi.isReaderDialogOpen,
+            isCatalogDialogOpen = currentUi.isCatalogDialogOpen,
+            catalogInitialTab = currentUi.catalogInitialTab
+        )
+    }
+
+    fun toggleCurrentProverbBookmark() {
+        val currentId = _proverbState.value.currentProverb?.id ?: return
+        toggleProverbBookmark(currentId)
+    }
+
+    fun toggleProverbBookmark(proverbId: Int) {
+        val currentUi = _proverbState.value
+        val updated = proverbRepository.toggleBookmark(proverbId)
+        _proverbState.value = updated.copy(
+            isReaderDialogOpen = currentUi.isReaderDialogOpen,
+            isCatalogDialogOpen = currentUi.isCatalogDialogOpen,
+            catalogInitialTab = currentUi.catalogInitialTab
+        )
+    }
+
+    fun openProverbCatalog(initialTab: ProverbCatalogTab = ProverbCatalogTab.FAVORITES) {
+        _proverbState.value = _proverbState.value.copy(
+            isCatalogDialogOpen = true,
+            isReaderDialogOpen = false,
+            catalogInitialTab = initialTab
+        )
+    }
+
+    fun dismissProverbCatalog() {
+        _proverbState.value = _proverbState.value.copy(isCatalogDialogOpen = false)
+    }
+
+    fun selectProverbFromCatalog(proverb: IranianProverb) {
+        val updated = proverbRepository.selectById(proverb.id)
+        _proverbState.value = updated.copy(
+            isCatalogDialogOpen = false,
+            isReaderDialogOpen = true
+        )
+    }
 
     fun ensureEntertainmentDatabaseReady() {
         viewModelScope.launch {
@@ -380,17 +456,35 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
         repository.computeYearlyMonthSummaries(expenses.filter { it.shamsiYear == year }, year, folders)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // Current month summary and resolved items
-    val currentMonthSummary: StateFlow<MonthSummary?> = combine(yearMonthSummaries, _clockState) { summaries, clock ->
-        val month = clock.shamsiDate.month
-        summaries.find { it.monthIndex == month }
+    // Emits only when the actual Shamsi (year, month) changes instead of every 1-second clock tick
+    private val currentShamsiYearMonth: StateFlow<Pair<Int, Int>> = _clockState
+        .map { it.shamsiDate.year to it.shamsiDate.month }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            PersianDateHelper.getShamsiDate().let { it.year to it.month }
+        )
+
+    // Current month summary always pinned to the real current Shamsi year & month (never affected by Annual Calendar year switch)
+    val currentMonthSummary: StateFlow<MonthSummary?> = combine(
+        allExpenses,
+        customFolders,
+        currentShamsiYearMonth
+    ) { expenses, folders, (year, month) ->
+        repository.computeYearlyMonthSummaries(
+            yearExpenses = expenses.filter { it.shamsiYear == year },
+            year = year,
+            customFolders = folders
+        ).find { it.monthIndex == month }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     // Current month resolved expenses (includes direct expenses + 1/12 monthly amortized share of annual commitments)
     // Sorted from latest expense to earliest expense based on expenditure date
-    val currentMonthResolvedExpenses: StateFlow<List<ResolvedExpense>> = combine(allExpandedExpenses, _clockState) { expanded, clock ->
-        val y = clock.shamsiDate.year
-        val m = clock.shamsiDate.month
+    val currentMonthResolvedExpenses: StateFlow<List<ResolvedExpense>> = combine(
+        allExpandedExpenses,
+        currentShamsiYearMonth
+    ) { expanded, (y, m) ->
         expanded.filter { it.entity.shamsiYear == y && it.entity.shamsiMonth == m }
             .sortedWith(
                 compareByDescending<ResolvedExpense> { extractExpenseDateNum(it.entity) }
@@ -566,13 +660,13 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Annual Amortized statistics
-    val totalAnnualCommitments: StateFlow<Long> = combine(annualExpenses) { list ->
-        list[0].sumOf { it.amount }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+    val totalAnnualCommitments: StateFlow<Long> = annualExpenses
+        .map { list -> list.filter { it.amount > 0L }.sumOf { it.amount } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
-    val monthlyAmortizedShare: StateFlow<Long> = combine(totalAnnualCommitments) { total ->
-        if (total[0] > 0) total[0] / 12 else 0L
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+    val monthlyAmortizedShare: StateFlow<Long> = annualExpenses
+        .map { list -> list.filter { it.amount > 0L }.sumOf { it.amount / 12L } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
     // Folder Operations
     fun createFolder(name: String, colorHex: Long = 0xFF10B981, isAnnual: Boolean = false) {
@@ -619,21 +713,23 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
                 .replace(" ", "")
                 .trim()
             val parts = cleanDate.split("/").filter { it.isNotBlank() }
-            val y = parts.getOrNull(0)?.toIntOrNull() ?: PersianDateHelper.getShamsiDate().year
-            val m = parts.getOrNull(1)?.toIntOrNull() ?: PersianDateHelper.getShamsiDate().month
-            val d = parts.getOrNull(2)?.toIntOrNull() ?: PersianDateHelper.getShamsiDate().day
+            val fallbackToday = PersianDateHelper.getShamsiDate()
+            val y = (parts.getOrNull(0)?.toIntOrNull() ?: fallbackToday.year).coerceIn(1300, 1500)
+            val m = (parts.getOrNull(1)?.toIntOrNull() ?: fallbackToday.month).coerceIn(1, 12)
+            val maxDay = PersianDateHelper.getDaysInMonth(y, m)
+            val d = (parts.getOrNull(2)?.toIntOrNull() ?: fallbackToday.day).coerceIn(1, maxDay)
             val mPadded = if (m < 10) "0$m" else "$m"
             val dPadded = if (d < 10) "0$d" else "$d"
             val normalizedDateStr = "$y/$mPadded/$dPadded"
 
             val cleanedFolder = customFolder?.takeIf { it.isNotBlank() }?.let {
                 val c = FolderMatcher.cleanFolderName(it)
-                if (c.isNotEmpty() && FolderMatcher.getCanonicalGroupId(c) == FolderMatcher.getCanonicalGroupId(it)) c else it
+                if (c.isNotEmpty() && FolderMatcher.getCanonicalGroupId(c) == FolderMatcher.getCanonicalGroupId(it)) c else it.trim()
             }
 
             val entity = ExpenseEntity(
                 title = title.trim(),
-                amount = amount,
+                amount = amount.coerceAtLeast(0L),
                 isAnnual = isAnnual,
                 customFolder = cleanedFolder,
                 timestamp = System.currentTimeMillis(),
@@ -650,47 +746,91 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun attachReceiptToExpense(expenseId: Long, receiptImagePath: String?) {
         viewModelScope.launch {
-            val originalId = if (expenseId < 0) Math.abs(expenseId) / 100L else expenseId
+            val originalId = ExpenseRepository.decodeOriginalExpenseId(expenseId)
+            if (originalId <= 0L) return@launch
             val target = allExpenses.value.find { it.id == originalId } ?: return@launch
             repository.update(target.copy(receiptImagePath = receiptImagePath?.takeIf { it.isNotBlank() }))
         }
     }
 
     fun getOriginalExpenseForEdit(entity: ExpenseEntity): ExpenseEntity {
-        if (entity.id < 0) {
-            val originalId = Math.abs(entity.id) / 100L
-            return allExpenses.value.find { it.id == originalId } ?: entity
+        if (entity.id < 0L) {
+            val originalId = ExpenseRepository.decodeOriginalExpenseId(entity.id)
+            if (originalId > 0L) {
+                return allExpenses.value.find { it.id == originalId } ?: entity
+            }
         }
         return entity
     }
 
+    private fun normalizeEntityDateFields(entity: ExpenseEntity): ExpenseEntity {
+        val fallbackToday = PersianDateHelper.getShamsiDate()
+        val cleanDate = PersianDateHelper.toEnglishDigits(entity.shamsiDateString)
+            .replace("-", "/")
+            .replace(".", "/")
+            .replace(" ", "")
+            .trim()
+        val parts = cleanDate.split("/").filter { it.isNotBlank() }
+        val y = (parts.getOrNull(0)?.toIntOrNull()
+            ?: entity.shamsiYear.takeIf { it in 1300..1500 }
+            ?: fallbackToday.year).coerceIn(1300, 1500)
+        val m = (parts.getOrNull(1)?.toIntOrNull()
+            ?: entity.shamsiMonth.takeIf { it in 1..12 }
+            ?: fallbackToday.month).coerceIn(1, 12)
+        val maxDay = PersianDateHelper.getDaysInMonth(y, m)
+        val d = (parts.getOrNull(2)?.toIntOrNull()
+            ?: entity.shamsiDay.takeIf { it in 1..31 }
+            ?: fallbackToday.day).coerceIn(1, maxDay)
+        val normalizedDateStr = "%04d/%02d/%02d".format(java.util.Locale.US, y, m, d)
+        return entity.copy(
+            title = entity.title.trim(),
+            amount = entity.amount.coerceAtLeast(0L),
+            shamsiYear = y,
+            shamsiMonth = m,
+            shamsiDay = d,
+            shamsiDateString = normalizedDateStr,
+            note = entity.note.trim(),
+            receiptImagePath = entity.receiptImagePath?.takeIf { it.isNotBlank() }
+        )
+    }
+
     fun updateExpense(entity: ExpenseEntity) {
         viewModelScope.launch {
-            if (entity.id < 0) {
-                val originalId = Math.abs(entity.id) / 100L
-                val original = allExpenses.value.find { it.id == originalId }
-                if (original != null) {
-                    repository.update(
-                        original.copy(
-                            title = entity.title,
-                            amount = entity.amount * 12,
-                            note = entity.note,
-                            receiptImagePath = entity.receiptImagePath
-                        )
-                    )
+            if (entity.id < 0L) {
+                val originalId = ExpenseRepository.decodeOriginalExpenseId(entity.id)
+                if (originalId <= 0L) return@launch
+                val original = allExpenses.value.find { it.id == originalId } ?: return@launch
+                val resolvedAmount = when {
+                    entity.isAnnual && entity.amount == original.amount / 12L -> original.amount
+                    entity.isAnnual -> (entity.amount * 12L).coerceAtLeast(0L)
+                    else -> entity.amount.coerceAtLeast(0L)
                 }
-            } else {
-                repository.update(entity)
+                val updated = normalizeEntityDateFields(
+                    original.copy(
+                        title = entity.title,
+                        amount = resolvedAmount,
+                        isAnnual = entity.isAnnual,
+                        customFolder = entity.customFolder ?: original.customFolder,
+                        shamsiDateString = entity.shamsiDateString.ifBlank { original.shamsiDateString },
+                        note = entity.note,
+                        receiptImagePath = entity.receiptImagePath
+                    )
+                )
+                repository.update(updated)
+            } else if (entity.id > 0L) {
+                repository.update(normalizeEntityDateFields(entity))
             }
         }
     }
 
     fun deleteExpense(entity: ExpenseEntity) {
         viewModelScope.launch {
-            if (entity.id < 0) {
-                val originalId = Math.abs(entity.id) / 100L
-                repository.deleteById(originalId)
-            } else {
+            if (entity.id < 0L) {
+                val originalId = ExpenseRepository.decodeOriginalExpenseId(entity.id)
+                if (originalId > 0L) {
+                    repository.deleteById(originalId)
+                }
+            } else if (entity.id > 0L) {
                 repository.delete(entity)
             }
         }
@@ -698,8 +838,10 @@ class ExpenseViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteExpenseById(id: Long) {
         viewModelScope.launch {
-            val originalId = if (id < 0) Math.abs(id) / 100L else id
-            repository.deleteById(originalId)
+            val originalId = ExpenseRepository.decodeOriginalExpenseId(id)
+            if (originalId > 0L) {
+                repository.deleteById(originalId)
+            }
         }
     }
 

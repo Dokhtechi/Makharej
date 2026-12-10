@@ -419,7 +419,7 @@ fun PriceSearchScreen(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     modifier = Modifier
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .testTag("price_sort_toggle_button")
                         .clickable { viewModel.toggleSortOrder() }
@@ -578,7 +578,60 @@ fun PriceSearchScreen(
                 }
             }
         } else {
-            // 6. Live Basalam Product Result Cards with Structured Initial Specs
+            if (!uiState.statusNotice.isNullOrBlank()) {
+                item(key = "price_cache_notice") {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0xFFFFFBEB),
+                        border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("price_cache_notice_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = Color(0xFFB45309),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = uiState.statusNotice.orEmpty(),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF92400E),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(
+                                onClick = { viewModel.search() },
+                                modifier = Modifier.testTag("price_cache_refresh_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "تلاش مجدد برای دریافت قیمت زنده",
+                                    tint = Color(0xFFB45309),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Live (or cached fallback) Basalam Product Result Cards with Structured Initial Specs
             items(
                 items = sortedItems,
                 key = { it.id }
@@ -926,10 +979,17 @@ private fun PriceResultSkeletonCard(keyIndex: Int) {
     }
 }
 
-private fun formatPersianPriceToman(amountToman: Long): String {
-    val symbols = DecimalFormatSymbols(Locale.US).apply {
-        groupingSeparator = ','
+private val priceTomanFormatter: ThreadLocal<DecimalFormat> = object : ThreadLocal<DecimalFormat>() {
+    override fun initialValue(): DecimalFormat {
+        val symbols = DecimalFormatSymbols(Locale.US).apply {
+            groupingSeparator = ','
+        }
+        return DecimalFormat("#,###", symbols)
     }
-    val formatted = DecimalFormat("#,###", symbols).format(amountToman)
+}
+
+private fun formatPersianPriceToman(amountToman: Long): String {
+    val formatter = priceTomanFormatter.get() ?: DecimalFormat("#,###", DecimalFormatSymbols(Locale.US))
+    val formatted = formatter.format(amountToman)
     return "${PersianDateHelper.toPersianDigits(formatted)} تومان"
 }

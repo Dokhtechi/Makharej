@@ -1,8 +1,8 @@
 package com.example.data.repository
 
 import android.content.Context
-import coil.Coil
-import coil.annotation.ExperimentalCoilApi
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.example.data.model.NewsArticle
 import com.example.data.model.NewsCategory
 import com.example.data.model.NewsSource
@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -39,11 +40,38 @@ class NewsRepository(private val context: Context) {
     private val newsPrefs = appContext.getSharedPreferences(NEWS_PREFS_NAME, Context.MODE_PRIVATE)
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(9, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        .retryOnConnectionFailure(true)
         .build()
+
+    private fun isNetworkAvailable(): Boolean {
+        return runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+        }.getOrDefault(true)
+    }
+
+    private fun readBoundedBody(response: Response, maxBytes: Long = MAX_RESPONSE_BYTES): String {
+        val body = response.body ?: return ""
+        return runCatching {
+            val source = body.source()
+            source.request(maxBytes)
+            val buffer = source.buffer
+            buffer.clone().readUtf8(minOf(buffer.size, maxBytes))
+        }.getOrDefault("")
+    }
 
     private val _newsList = MutableStateFlow<List<NewsArticle>>(emptyList())
     val newsList: StateFlow<List<NewsArticle>> = _newsList.asStateFlow()
@@ -110,7 +138,7 @@ class NewsRepository(private val context: Context) {
             _newsList.value = restored.sortedByDescending { it.timestamp }.take(TARGET_TOTAL_NEWS_COUNT)
             _lastUpdated.value = savedUpdateTime
         } catch (_: Exception) {
-            purgeAllPreviousNewsStorage()
+            runCatching { cacheFile.delete() }
             _newsList.value = emptyList()
             _lastUpdated.value = ""
         }
@@ -119,11 +147,19 @@ class NewsRepository(private val context: Context) {
     /**
      * Fetches up to 60 fresh live news articles concurrently from configured Iranian RSS feeds,
      * including dedicated Iranian Accidents/Incidents (حوادث) feeds.
-     * Upon receiving fresh news, completely purges all previous-update news, thumbnails,
-     * and audio caches from device storage and replaces them exclusively with the latest batch.
+     * Upon receiving fresh news, replaces cached news atomically without disturbing unrelated caches.
      */
     suspend fun refreshNews() {
         if (_isLoading.value) return
+        if (!isNetworkAvailable()) {
+            _errorMessage.value = if (_newsList.value.isNotEmpty()) {
+                "اتصال اینترنت برقرار نیست؛ نمایش آخرین اخبار ذخیره‌شده."
+            } else {
+                "اتصال اینترنت برقرار نیست؛ لطفاً اینترنت را وصل کرده و مجدداً تلاش کنید."
+            }
+            return
+        }
+
         _isLoading.value = true
         _errorMessage.value = null
 
@@ -282,8 +318,8 @@ class NewsRepository(private val context: Context) {
             .replace(article.title, "")
             .replace(Regex("""منبع\s*:\s*.*$""", RegexOption.MULTILINE), "")
             .trim()
-        // If we already have a rich multi-line body (>= 700 chars), return immediately
-        if (currentCleanBody.length >= 700 || !article.url.startsWith("http")) {
+        // If we already have a rich multi-line body (>= 700 chars), or offline, return immediately
+        if (currentCleanBody.length >= 700 || !article.url.startsWith("http") || !isNetworkAvailable()) {
             return@withContext article
         }
 
@@ -300,7 +336,7 @@ class NewsRepository(private val context: Context) {
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) return@use null
-                    val html = resp.body?.string().orEmpty()
+                    val html = readBoundedBody(resp, MAX_RESPONSE_BYTES)
                     extractArticleParagraphsFromHtml(html)
                 }
             }
@@ -331,17 +367,17 @@ class NewsRepository(private val context: Context) {
     }
 
     /**
-     * Erases all prior-update news files, preferences, cached thumbnails, and temp/offline news audio
-     * from phone storage so nothing from previous updates lingers on disk.
+     * Erases prior-update news files, news preferences, and temp/offline news audio
+     * without clearing unrelated image caches (such as receipts or price-search thumbnails).
      */
-    @OptIn(ExperimentalCoilApi::class)
     private fun purgeAllPreviousNewsStorage() {
         runCatching {
-            newsPrefs.edit().clear().commit()
+            newsPrefs.edit().clear().apply()
         }
         runCatching {
             appContext.filesDir.listFiles()?.forEach { file ->
                 if (file.name == LATEST_NEWS_FILE_NAME ||
+                    file.name == "$LATEST_NEWS_FILE_NAME.tmp" ||
                     file.name.startsWith("news_") ||
                     file.name.startsWith("latest_news_")
                 ) {
@@ -360,11 +396,6 @@ class NewsRepository(private val context: Context) {
             if (offlineAudioDir.exists()) {
                 offlineAudioDir.listFiles()?.forEach { it.delete() }
             }
-        }
-        runCatching {
-            val imageLoader = Coil.imageLoader(appContext)
-            imageLoader.memoryCache?.clear()
-            imageLoader.diskCache?.clear()
         }
     }
 
@@ -396,11 +427,19 @@ class NewsRepository(private val context: Context) {
                 put("refreshEpochMs", refreshEpochMs)
                 put("articles", arr)
             }
-            cacheFile.writeText(root.toString(), Charsets.UTF_8)
+            val payload = root.toString()
+            val target = cacheFile
+            val tmpFile = File(appContext.filesDir, "$LATEST_NEWS_FILE_NAME.tmp")
+            tmpFile.writeText(payload, Charsets.UTF_8)
+            if (target.exists()) target.delete()
+            if (!tmpFile.renameTo(target)) {
+                target.writeText(payload, Charsets.UTF_8)
+                tmpFile.delete()
+            }
             newsPrefs.edit()
                 .putString("last_updated_exact", exactUpdateLabel)
                 .putLong("last_updated_epoch", refreshEpochMs)
-                .commit()
+                .apply()
         } catch (_: Exception) {
         }
     }
@@ -424,7 +463,7 @@ class NewsRepository(private val context: Context) {
 
         httpClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return emptyList()
-            val xml = response.body?.string().orEmpty()
+            val xml = readBoundedBody(response, MAX_RESPONSE_BYTES)
             if (xml.isBlank()) return emptyList()
             return parseRssXml(xml, config.source, config.defaultCategory, fallbackEpochMs)
         }
@@ -435,6 +474,7 @@ class NewsRepository(private val context: Context) {
         const val PREFERRED_PER_CATEGORY_COUNT = 14
         private const val LATEST_NEWS_FILE_NAME = "latest_news_batch_v2.json"
         private const val NEWS_PREFS_NAME = "news_latest_prefs"
+        private const val MAX_RESPONSE_BYTES = 1_500_000L
 
         private val IRAN_TIMEZONE: TimeZone = TimeZone.getTimeZone("Asia/Tehran")
 

@@ -110,7 +110,8 @@ data class InstallmentItem(
     val isNotificationEnabled: Boolean = true,
     val totalInstallments: Int,
     val paidInstallments: Int = 0,
-    val note: String = ""
+    val note: String = "",
+    val lastRegisteredShamsiMonth: String = "" // فرمت YYYY/MM برای جلوگیری از ثبت تکراری قسط در یک ماه
 )
 
 /**
@@ -141,6 +142,7 @@ fun formatReminderTimingLabel(item: InstallmentItem): String {
 @Composable
 fun InstallmentReminderCard(
     onRegisterExpense: (Long) -> Unit,
+    onRegisterLoanExpense: ((title: String, amount: Long, note: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -153,28 +155,75 @@ fun InstallmentReminderCard(
     var showAddEditDialog by remember { mutableStateOf(false) }
     var itemToEdit by remember { mutableStateOf<InstallmentItem?>(null) }
     var itemToDelete by remember { mutableStateOf<InstallmentItem?>(null) }
+    var duplicateConfirmItem by remember { mutableStateOf<InstallmentItem?>(null) }
+    var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    // Request Notification permission for Android 13+
+    // Safe on-demand Notification permission launcher for Android 13+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         if (isGranted) {
             Toast.makeText(context, "مجوز اعلان‌ها فعال شد.", Toast.LENGTH_SHORT).show()
+            pendingNotificationAction?.invoke()
+            LoanNotificationHelper.rescheduleAllActiveLoans(context)
+        } else {
+            Toast.makeText(context, "برای دریافت یادآوری اقساط، مجوز اعلان را از تنظیمات گوشی فعال کنید.", Toast.LENGTH_LONG).show()
         }
+        pendingNotificationAction = null
     }
 
     LaunchedEffect(Unit) {
         LoanNotificationHelper.createNotificationChannel(context)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+    }
+
+    fun runWithNotificationPermission(action: () -> Unit) {
+        if (LoanNotificationHelper.hasNotificationPermission(context)) {
+            action()
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pendingNotificationAction = action
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            action()
         }
     }
 
     fun saveAndRefresh(newList: List<InstallmentItem>) {
         installmentsList = newList
         saveInstallmentsToPrefs(prefs, newList)
+    }
+
+    fun currentShamsiMonthKey(): String {
+        val today = PersianDateHelper.getShamsiDate()
+        val m = if (today.month < 10) "0${today.month}" else "${today.month}"
+        return "${today.year}/$m"
+    }
+
+    fun commitLoanExpenseRegistration(item: InstallmentItem) {
+        if (item.monthlyAmount <= 0L) {
+            Toast.makeText(context, "مبلغ قسط باید بیشتر از صفر باشد.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val monthKey = currentShamsiMonthKey()
+        val bankSuffix = if (item.bankOrLender.isNotBlank()) " (${item.bankOrLender})" else ""
+        val nextPaid = (item.paidInstallments + 1).coerceAtMost(item.totalInstallments)
+        val expenseTitle = "قسط ${item.title}"
+        val expenseNote = "پرداخت قسط $nextPaid از ${item.totalInstallments}$bankSuffix"
+
+        if (onRegisterLoanExpense != null) {
+            onRegisterLoanExpense(expenseTitle, item.monthlyAmount, expenseNote)
+            val updated = item.copy(
+                paidInstallments = nextPaid,
+                lastRegisteredShamsiMonth = monthKey
+            )
+            saveAndRefresh(installmentsList.map { if (it.id == item.id) updated else it })
+            if (updated.paidInstallments >= updated.totalInstallments) {
+                LoanNotificationHelper.cancelLoanReminder(context, updated.id)
+            }
+            Toast.makeText(context, "قسط «${item.title}» در هزینه‌ها (غیرسالانه) ثبت و تعداد تسویه به‌روز شد.", Toast.LENGTH_SHORT).show()
+        } else {
+            // Legacy fallback opens expense sheet; do NOT increment paid count prematurely if user cancels
+            onRegisterExpense(item.monthlyAmount)
+        }
     }
 
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
@@ -252,12 +301,22 @@ fun InstallmentReminderCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Total Overview Stats Row with Lively Cheerful Theme Colors
-            val totalMonthlyBurden = installmentsList.sumOf { it.monthlyAmount }
-            val totalPrincipalLoans = installmentsList.sumOf { if (it.totalLoanAmount > 0) it.totalLoanAmount else (it.monthlyAmount * it.totalInstallments) }
-            val totalRemainingDebt = installmentsList.sumOf {
-                val remainingCount = (it.totalInstallments - it.paidInstallments).coerceAtLeast(0)
-                remainingCount * it.monthlyAmount
+            // Total Overview Stats Row with Lively Cheerful Theme Colors (excludes already fully paid loans from active monthly burden)
+            val totalMonthlyBurden = remember(installmentsList) {
+                installmentsList
+                    .filter { it.paidInstallments < it.totalInstallments }
+                    .sumOf { it.monthlyAmount }
+            }
+            val totalPrincipalLoans = remember(installmentsList) {
+                installmentsList.sumOf {
+                    if (it.totalLoanAmount > 0) it.totalLoanAmount else (it.monthlyAmount * it.totalInstallments)
+                }
+            }
+            val totalRemainingDebt = remember(installmentsList) {
+                installmentsList.sumOf {
+                    val remainingCount = (it.totalInstallments - it.paidInstallments).coerceAtLeast(0)
+                    remainingCount * it.monthlyAmount
+                }
             }
 
             Row(
@@ -379,25 +438,41 @@ fun InstallmentReminderCard(
                         InstallmentItemRow(
                             item = item,
                             onRegisterDirectExpense = {
-                                onRegisterExpense(item.monthlyAmount)
-                                val updated = item.copy(paidInstallments = (item.paidInstallments + 1).coerceAtMost(item.totalInstallments))
-                                saveAndRefresh(installmentsList.map { if (it.id == item.id) updated else it })
-                                Toast.makeText(context, "قسط «${item.title}» در هزینه‌ها ثبت و تعداد تسویه به‌روز شد.", Toast.LENGTH_SHORT).show()
+                                if (item.paidInstallments >= item.totalInstallments) {
+                                    Toast.makeText(context, "تمام اقساط این وام تسویه شده است.", Toast.LENGTH_SHORT).show()
+                                } else if (item.lastRegisteredShamsiMonth == currentShamsiMonthKey()) {
+                                    duplicateConfirmItem = item
+                                } else {
+                                    commitLoanExpenseRegistration(item)
+                                }
                             },
                             onTestNotification = {
-                                LoanNotificationHelper.showTestNotification(context, item.title, item.monthlyAmount)
-                                Toast.makeText(context, "اعلان آزمایشی برای وام «${item.title}» ارسال شد.", Toast.LENGTH_SHORT).show()
+                                runWithNotificationPermission {
+                                    val sent = LoanNotificationHelper.showTestNotification(context, item.title, item.monthlyAmount)
+                                    val msg = if (sent) {
+                                        "اعلان آزمایشی برای وام «${item.title}» ارسال شد."
+                                    } else {
+                                        "ارسال اعلان ممکن نشد؛ مجوز اعلان برنامه را بررسی کنید."
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
                             },
                             onIncrementPaid = {
                                 if (item.paidInstallments < item.totalInstallments) {
                                     val updated = item.copy(paidInstallments = item.paidInstallments + 1)
                                     saveAndRefresh(installmentsList.map { if (it.id == item.id) updated else it })
+                                    if (updated.paidInstallments >= updated.totalInstallments) {
+                                        LoanNotificationHelper.cancelLoanReminder(context, updated.id)
+                                    }
                                 }
                             },
                             onDecrementPaid = {
                                 if (item.paidInstallments > 0) {
                                     val updated = item.copy(paidInstallments = item.paidInstallments - 1)
                                     saveAndRefresh(installmentsList.map { if (it.id == item.id) updated else it })
+                                    if (updated.isNotificationEnabled && updated.paidInstallments < updated.totalInstallments) {
+                                        LoanNotificationHelper.scheduleLoanReminder(context, updated)
+                                    }
                                 }
                             },
                             onEdit = {
@@ -428,18 +503,65 @@ fun InstallmentReminderCard(
                     Toast.makeText(context, "اطلاعات وام و یادآوری به‌روزرسانی شد", Toast.LENGTH_SHORT).show()
                 } else {
                     saveAndRefresh(listOf(newItem) + installmentsList)
-                    Toast.makeText(context, "وام جدید از بانک «${newItem.bankOrLender}» با موفقیت ثبت شد", Toast.LENGTH_SHORT).show()
+                    val bankMsg = if (newItem.bankOrLender.isNotBlank()) " از «${newItem.bankOrLender}»" else ""
+                    Toast.makeText(context, "وام جدید$bankMsg با موفقیت ثبت شد", Toast.LENGTH_SHORT).show()
                 }
 
-                // Schedule notification reminder if enabled
-                if (newItem.isNotificationEnabled) {
-                    LoanNotificationHelper.scheduleLoanReminder(context, newItem)
+                // Schedule or cancel notification reminder safely
+                if (newItem.isNotificationEnabled && newItem.paidInstallments < newItem.totalInstallments) {
+                    runWithNotificationPermission {
+                        LoanNotificationHelper.scheduleLoanReminder(context, newItem)
+                    }
                 } else {
                     LoanNotificationHelper.cancelLoanReminder(context, newItem.id)
                 }
 
                 showAddEditDialog = false
                 itemToEdit = null
+            }
+        )
+    }
+
+    // Duplicate-Month Expense Confirmation Dialog
+    duplicateConfirmItem?.let { dupItem ->
+        AlertDialog(
+            onDismissRequest = { duplicateConfirmItem = null },
+            title = {
+                ScaledDialogContent {
+                    Text(
+                        text = "ثبت مجدد قسط در همین ماه؟",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.5.sp
+                    )
+                }
+            },
+            text = {
+                ScaledDialogContent {
+                    Text(
+                        text = "قسط «${dupItem.title}» قبلاً در این ماه شمسی در هزینه‌ها ثبت شده است. برای جلوگیری از دوباره‌شماری، آیا مطمئنید می‌خواهید مجدداً ثبت شود؟",
+                        fontSize = 12.5.sp
+                    )
+                }
+            },
+            confirmButton = {
+                ScaledDialogContent {
+                    Button(
+                        onClick = {
+                            duplicateConfirmItem = null
+                            commitLoanExpenseRegistration(dupItem)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                    ) {
+                        Text("بله، ثبت شود", color = Color.White)
+                    }
+                }
+            },
+            dismissButton = {
+                ScaledDialogContent {
+                    OutlinedButton(onClick = { duplicateConfirmItem = null }) {
+                        Text("انصراف")
+                    }
+                }
             }
         )
     }
@@ -746,9 +868,10 @@ private fun InstallmentItemRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Button 1: "+ ثبت مستقیم در هزینه‌ها"
+                // Button 1: "+ ثبت مستقیم در هزینه‌ها" (disabled once fully paid)
                 Button(
                     onClick = onRegisterDirectExpense,
+                    enabled = !isFullyPaid,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                     modifier = Modifier
                         .weight(1.3f)
@@ -757,13 +880,13 @@ private fun InstallmentItemRow(
                     colors = ButtonDefaults.buttonColors(containerColor = if (isDark) Color(0xFF10B981) else Color(0xFF059669))
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Add,
+                        imageVector = if (isFullyPaid) Icons.Default.Check else Icons.Default.Add,
                         contentDescription = null,
                         modifier = Modifier.size(scaledDp(14f))
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "ثبت در هزینه‌ها",
+                        text = if (isFullyPaid) "تسویه کامل" else "ثبت در هزینه‌ها",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         softWrap = true
@@ -1162,38 +1285,47 @@ private fun AddEditInstallmentDialog(
             }
         },
         confirmButton = {
+            val dialogContext = LocalContext.current
             ScaledDialogContent {
                 Button(
                     onClick = {
                         val cleanAmt = amountStr.toLongOrNull() ?: 0L
-                        val cleanTotalLoan = totalLoanStr.toLongOrNull() ?: (cleanAmt * (totalCountStr.toIntOrNull() ?: 24))
-                        val cleanTotal = totalCountStr.toIntOrNull() ?: 24
-                        val cleanPaid = paidCountStr.toIntOrNull() ?: 0
-                        val finalTitle = if (title.isNotBlank()) title.trim() else if (bank.isNotBlank()) "وام $bank" else "وام بانکی"
+                        val cleanTotal = (totalCountStr.toIntOrNull() ?: 0)
+                        if (cleanAmt <= 0L) {
+                            Toast.makeText(dialogContext, "لطفاً مبلغ قسط ماهانه را بیشتر از صفر وارد کنید.", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        if (cleanTotal < 1) {
+                            Toast.makeText(dialogContext, "تعداد کل اقساط باید حداقل ۱ باشد.", Toast.LENGTH_SHORT).show()
+                            return@Button
+                        }
+                        val cleanTotalLoan = totalLoanStr.toLongOrNull()?.takeIf { it > 0L } ?: (cleanAmt * cleanTotal)
+                        val cleanPaid = (paidCountStr.toIntOrNull() ?: 0).coerceIn(0, cleanTotal)
+                        val finalTitle = if (title.isNotBlank()) title.trim() else if (bank.isNotBlank()) "وام ${bank.trim()}" else "وام بانکی"
                         val computedDays = reminderOffsetHours / 24
                         val item = (initialItem?.copy(
                             title = finalTitle,
                             bankOrLender = bank.trim(),
                             totalLoanAmount = cleanTotalLoan,
                             monthlyAmount = cleanAmt,
-                            dueDayOfMonth = dueDay,
-                            reminderOffsetHours = reminderOffsetHours,
-                            reminderDaysBefore = computedDays,
+                            dueDayOfMonth = dueDay.coerceIn(1, 31),
+                            reminderOffsetHours = reminderOffsetHours.coerceIn(0, 720),
+                            reminderDaysBefore = computedDays.coerceAtLeast(0),
                             isNotificationEnabled = notificationEnabled,
                             totalInstallments = cleanTotal,
-                            paidInstallments = cleanPaid.coerceIn(0, cleanTotal),
+                            paidInstallments = cleanPaid,
                             note = note.trim()
                         )) ?: InstallmentItem(
                             title = finalTitle,
                             bankOrLender = bank.trim(),
                             totalLoanAmount = cleanTotalLoan,
                             monthlyAmount = cleanAmt,
-                            dueDayOfMonth = dueDay,
-                            reminderOffsetHours = reminderOffsetHours,
-                            reminderDaysBefore = computedDays,
+                            dueDayOfMonth = dueDay.coerceIn(1, 31),
+                            reminderOffsetHours = reminderOffsetHours.coerceIn(0, 720),
+                            reminderDaysBefore = computedDays.coerceAtLeast(0),
                             isNotificationEnabled = notificationEnabled,
                             totalInstallments = cleanTotal,
-                            paidInstallments = cleanPaid.coerceIn(0, cleanTotal),
+                            paidInstallments = cleanPaid,
                             note = note.trim()
                         )
                         onSave(item)
@@ -1233,18 +1365,24 @@ private fun saveInstallmentsToPrefs(prefs: android.content.SharedPreferences, li
             put("total", item.totalInstallments)
             put("paid", item.paidInstallments)
             put("note", item.note)
+            put("lastRegisteredMonth", item.lastRegisteredShamsiMonth)
         }
         array.put(obj)
     }
-    prefs.edit().putString("saved_installments_list", array.toString()).apply()
+    prefs.edit()
+        .putBoolean("has_initialized_installments", true)
+        .putString("saved_installments_list", array.toString())
+        .apply()
 }
 
 /**
- * Loads installments list from SharedPreferences or preloads default practical samples.
+ * Loads installments list from SharedPreferences or preloads default practical samples once.
+ * Respects user deleting all loans without re-injecting samples.
  */
 private fun loadInstallmentsFromPrefs(prefs: android.content.SharedPreferences): List<InstallmentItem> {
+    val hasInitialized = prefs.getBoolean("has_initialized_installments", false)
     val raw = prefs.getString("saved_installments_list", null)
-    if (!raw.isNullOrBlank()) {
+    if (raw != null) {
         try {
             val array = JSONArray(raw)
             val list = mutableListOf<InstallmentItem>()
@@ -1256,31 +1394,37 @@ private fun loadInstallmentsFromPrefs(prefs: android.content.SharedPreferences):
                 } else {
                     legacyDays * 24
                 }
+                val total = obj.optInt("total", 12).coerceAtLeast(1)
+                val paid = obj.optInt("paid", 0).coerceIn(0, total)
                 list.add(
                     InstallmentItem(
                         id = obj.optString("id", UUID.randomUUID().toString()),
                         title = obj.optString("title", "وام"),
                         bankOrLender = obj.optString("bank", ""),
-                        totalLoanAmount = obj.optLong("totalLoan", 100_000_000L),
-                        monthlyAmount = obj.optLong("amount", 0L),
-                        dueDayOfMonth = obj.optInt("dueDay", 25),
-                        reminderOffsetHours = offsetHours,
-                        reminderDaysBefore = legacyDays,
+                        totalLoanAmount = obj.optLong("totalLoan", 0L).coerceAtLeast(0L),
+                        monthlyAmount = obj.optLong("amount", 0L).coerceAtLeast(0L),
+                        dueDayOfMonth = obj.optInt("dueDay", 25).coerceIn(1, 31),
+                        reminderOffsetHours = offsetHours.coerceIn(0, 720),
+                        reminderDaysBefore = legacyDays.coerceAtLeast(0),
                         isNotificationEnabled = obj.optBoolean("notifEnabled", true),
-                        totalInstallments = obj.optInt("total", 12),
-                        paidInstallments = obj.optInt("paid", 0),
-                        note = obj.optString("note", "")
+                        totalInstallments = total,
+                        paidInstallments = paid,
+                        note = obj.optString("note", ""),
+                        lastRegisteredShamsiMonth = obj.optString("lastRegisteredMonth", "")
                     )
                 )
             }
-            if (list.isNotEmpty()) {
+            if (list.isNotEmpty() || hasInitialized) {
                 return list
             }
         } catch (_: Exception) {
+            if (hasInitialized) return emptyList()
         }
+    } else if (hasInitialized) {
+        return emptyList()
     }
 
-    // Default sample loans with bank names and total amounts
+    // Default sample loans with bank names and total amounts (loaded only on first launch)
     val defaults = listOf(
         InstallmentItem(
             title = "وام قرض‌الحسنه کارگشایی",

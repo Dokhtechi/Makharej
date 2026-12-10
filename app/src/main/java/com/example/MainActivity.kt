@@ -224,6 +224,7 @@ fun ExpenseTrackerApp(
     val annualExpenses by viewModel.annualExpenses.collectAsStateWithLifecycle()
     val totalAnnualCommitments by viewModel.totalAnnualCommitments.collectAsStateWithLifecycle()
     val monthlyAmortizedShare by viewModel.monthlyAmortizedShare.collectAsStateWithLifecycle()
+    val proverbState by viewModel.proverbState.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(ScreenTab.DASHBOARD) }
     var reportsInitialSubTab by rememberSaveable { mutableStateOf(ReportsTabSection.FOLDER_REPORTS) }
@@ -687,6 +688,26 @@ fun ExpenseTrackerApp(
                 }
             }
         }
+    }
+
+    if (proverbState.isReaderDialogOpen && proverbState.currentProverb != null) {
+        com.example.ui.components.IranianProverbReaderDialog(
+            state = proverbState,
+            onDismiss = { viewModel.dismissProverbReader() },
+            onNext = { viewModel.nextProverb() },
+            onPrevious = { viewModel.previousProverb() },
+            onToggleBookmark = { viewModel.toggleCurrentProverbBookmark() },
+            onOpenCatalog = { tab -> viewModel.openProverbCatalog(tab) }
+        )
+    }
+
+    if (proverbState.isCatalogDialogOpen) {
+        com.example.ui.components.IranianProverbCatalogDialog(
+            state = proverbState,
+            onDismiss = { viewModel.dismissProverbCatalog() },
+            onSelectProverb = { proverb -> viewModel.selectProverbFromCatalog(proverb) },
+            onToggleBookmark = { id -> viewModel.toggleProverbBookmark(id) }
+        )
     }
 
     if (showVoiceExpenseDialog) {

@@ -20,6 +20,20 @@ class ExpenseRepository(
         const val FOLDER_MISC = "متفرقه"
         const val FOLDER_ANNUAL = "هزینه‌های سالانه و تعهدات"
         const val FOLDER_ANNUAL_AMORTIZED = "سهم هزینه‌های سالانه (ماهانه)"
+        const val FOLDER_LOAN_INSTALLMENTS = "اقساط و وام"
+
+        /**
+         * Decodes a synthetic negative amortized expense ID (`-(originalId * 100 + month)`)
+         * back to its positive Room primary key. Returns 0L if invalid.
+         */
+        fun decodeOriginalExpenseId(id: Long): Long {
+            return if (id < 0L) {
+                val decoded = kotlin.math.abs(id) / 100L
+                if (decoded > 0L) decoded else 0L
+            } else {
+                id
+            }
+        }
 
         // Distinct colors for chart & badges
         val FOLDER_COLORS = listOf(
@@ -381,19 +395,21 @@ class ExpenseRepository(
 
         val amortizedAnnuals = mutableListOf<ResolvedExpense>()
         for (annual in annuals) {
-            val monthlyAmount = if (annual.amount > 0) annual.amount / 12 else 0L
+            if (annual.amount <= 0L) continue
+            val monthlyAmount = annual.amount / 12L
             val year = annual.shamsiYear
             val folder = if (!annual.customFolder.isNullOrBlank() && annual.customFolder.trim() != FOLDER_MISC) {
                 annual.customFolder.trim()
             } else {
                 FOLDER_ANNUAL_AMORTIZED
             }
+            val safeBaseId = if (annual.id > 0L) annual.id else 1L
 
             for (m in 1..12) {
                 val mStr = if (m < 10) "0$m" else "$m"
                 val dateStr = "$year/$mStr/01"
                 val syntheticEntity = ExpenseEntity(
-                    id = -(annual.id * 100L + m),
+                    id = -(safeBaseId * 100L + m),
                     title = annual.title,
                     amount = monthlyAmount,
                     isAnnual = true,
@@ -474,12 +490,16 @@ class ExpenseRepository(
             }
         }
 
-        // Add manual amortized annual folder if explicitly passed and not already present
+        // Add manual amortized annual share only if resolvedExpenses does not already contain
+        // expanded/annual entries (prevents double-counting) AND add it even if a non-annual
+        // expense happened to map to the ANNUAL canonical group (prevents silent dropping).
+        val hasAnnualEntries = resolvedExpenses.any { it.entity.isAnnual }
         val annualGroupId = FolderMatcher.getCanonicalGroupId(FOLDER_ANNUAL_AMORTIZED)
-        if (amortizedAnnualShare > 0) {
+        if (amortizedAnnualShare > 0L && !hasAnnualEntries) {
             val existing = groupMap[annualGroupId]
             if (existing != null) {
-                // already accounted
+                existing.amount += amortizedAnnualShare
+                existing.count += 1
             } else {
                 groupMap[annualGroupId] = FolderAccumulator(
                     displayName = FOLDER_ANNUAL_AMORTIZED,
@@ -519,9 +539,9 @@ class ExpenseRepository(
         year: Int,
         customFolders: List<CustomFolderEntity> = emptyList()
     ): List<MonthSummary> {
-        val annualExpenses = yearExpenses.filter { it.isAnnual }
-        val annualTotal = annualExpenses.sumOf { it.amount }
-        val monthlyAmortized = if (annualTotal > 0) annualTotal / 12 else 0L
+        val annualExpenses = yearExpenses.filter { it.isAnnual && it.amount > 0L }
+        // Sum per-item monthly shares (amount / 12) so monthly totals match expandAllExpensesWithAnnualAmortization 1-to-1
+        val monthlyAmortized = annualExpenses.sumOf { it.amount / 12L }
 
         return (1..12).map { monthIdx ->
             val monthName = PersianDateHelper.PERSIAN_MONTH_NAMES[monthIdx - 1]

@@ -562,7 +562,7 @@ fun MonthlyTrendsBarChart(
                             )
 
                             // Gradient styling
-                            val barBrush = remember(isSelected, item.isPeak) {
+                            val barBrush = remember(isSelected, item.isPeak, item.isCurrentMonth) {
                                 when {
                                     isSelected -> Brush.verticalGradient(
                                         colors = listOf(Color(0xFF6366F1), Color(0xFF4F46E5)) // Vibrant Indigo
@@ -899,7 +899,7 @@ fun MonthExpensesDetailModal(
 
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
@@ -988,7 +988,7 @@ fun MonthExpensesDetailModal(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(monthFolders) { (folderName, sum) ->
+                        items(monthFolders, key = { it.first }) { (folderName, sum) ->
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),

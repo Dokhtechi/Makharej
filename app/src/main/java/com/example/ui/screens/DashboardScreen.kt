@@ -53,6 +53,7 @@ import com.example.data.model.FolderSummary
 import com.example.ui.components.CurrentMonthExpenseGrouper
 import com.example.ui.components.ExpenseItemCard
 import com.example.ui.components.GroupedExpenseDropdownCard
+import com.example.ui.components.IranianProverbDailyCard
 import com.example.ui.components.MonthlyExpenseOverviewCard
 import com.example.ui.components.PersianDailyCalendarCard
 import com.example.ui.theme.appSecondaryTextColor
@@ -76,6 +77,7 @@ fun DashboardScreen(
     val clockState by viewModel.clockState.collectAsStateWithLifecycle()
     val currentMonthSummary by viewModel.currentMonthSummary.collectAsStateWithLifecycle()
     val currentMonthResolved by viewModel.currentMonthResolvedExpenses.collectAsStateWithLifecycle()
+    val proverbState by viewModel.proverbState.collectAsStateWithLifecycle()
     // Explicitly sorted from latest expense to earliest expense by expenditure date and creation time
     val sortedCurrentMonthExpenses = remember(currentMonthResolved) {
         currentMonthResolved.sortedWith(
@@ -111,6 +113,18 @@ fun DashboardScreen(
             MonthlyExpenseOverviewCard(
                 clockState = clockState,
                 currentMonthSummary = currentMonthSummary
+            )
+        }
+
+        // 3. ضرب‌المثل روز ایرانی (۷۳۰ ضرب‌المثل آفلاین غیرتکراری)
+        item(key = "iranian_proverb_daily_card") {
+            IranianProverbDailyCard(
+                state = proverbState,
+                onOpenReader = { viewModel.openProverbReader() },
+                onNextProverb = { viewModel.nextProverb() },
+                onPreviousProverb = { viewModel.previousProverb() },
+                onToggleBookmark = { viewModel.toggleCurrentProverbBookmark() },
+                onOpenCatalog = { tab -> viewModel.openProverbCatalog(tab) }
             )
         }
 

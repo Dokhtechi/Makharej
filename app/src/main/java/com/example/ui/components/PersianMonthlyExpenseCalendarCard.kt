@@ -84,9 +84,17 @@ fun PersianMonthlyExpenseCalendarCard(
     var displayMonth by remember { mutableIntStateOf(currentShamsiMonth) }
     var selectedDay by remember { mutableStateOf<Int?>(currentShamsiDay) }
 
-    val monthName = PersianDateHelper.getMonthName(displayMonth)
-    val daysCount = PersianDateHelper.getDaysInMonth(displayYear, displayMonth)
-    val startOffset = PersianDateHelper.getFirstDayOfWeekForShamsiMonth(displayYear, displayMonth)
+    val monthName = remember(displayMonth) { PersianDateHelper.getMonthName(displayMonth) }
+    val daysCount = remember(displayYear, displayMonth) {
+        PersianDateHelper.getDaysInMonth(displayYear, displayMonth)
+    }
+    val startOffset = remember(displayYear, displayMonth) {
+        PersianDateHelper.getFirstDayOfWeekForShamsiMonth(displayYear, displayMonth)
+    }
+    val calendarRows = remember(daysCount, startOffset) {
+        val totalCells = (0 until startOffset).map { null } + (1..daysCount).map { it }
+        totalCells.chunked(7)
+    }
 
     // Filter expenses belonging to this year and month
     val monthExpenses = remember(allExpenses, displayYear, displayMonth) {
@@ -95,6 +103,10 @@ fun PersianMonthlyExpenseCalendarCard(
 
     val dayExpensesMap = remember(monthExpenses) {
         monthExpenses.groupBy { it.entity.shamsiDay }
+    }
+
+    val dayTotalsMap = remember(dayExpensesMap) {
+        dayExpensesMap.mapValues { (_, list) -> list.sumOf { it.entity.amount } }
     }
 
     val totalMonthExpense = remember(monthExpenses) {
@@ -162,13 +174,13 @@ fun PersianMonthlyExpenseCalendarCard(
                             }
                             selectedDay = null
                         },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "ماه بعد",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
 
@@ -206,13 +218,13 @@ fun PersianMonthlyExpenseCalendarCard(
                             }
                             selectedDay = null
                         },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                             contentDescription = "ماه قبل",
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -223,7 +235,7 @@ fun PersianMonthlyExpenseCalendarCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             // Weekday Names Header Row (Sat to Fri)
-            val weekDays = listOf("شنبه", "1ش", "2ش", "3ش", "4ش", "5ش", "جمعه")
+            val weekDays = remember { listOf("شنبه", "1ش", "2ش", "3ش", "4ش", "5ش", "جمعه") }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -247,11 +259,8 @@ fun PersianMonthlyExpenseCalendarCard(
             Spacer(modifier = Modifier.height(6.dp))
 
             // 7-Column Days Grid
-            val totalCells = (0 until startOffset).map { null } + (1..daysCount).map { it }
-            val rows = totalCells.chunked(7)
-
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                rows.forEach { rowCells ->
+                calendarRows.forEach { rowCells ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -266,7 +275,7 @@ fun PersianMonthlyExpenseCalendarCard(
                                 val isSelected = selectedDay == day
                                 val dayExpenses = dayExpensesMap[day] ?: emptyList()
                                 val hasExpenses = dayExpenses.isNotEmpty()
-                                val dayTotal = if (hasExpenses) dayExpenses.sumOf { it.entity.amount } else 0L
+                                val dayTotal = dayTotalsMap[day] ?: 0L
 
                                 val cellBg = when {
                                     isSelected -> MaterialTheme.colorScheme.primary
@@ -343,8 +352,14 @@ fun PersianMonthlyExpenseCalendarCard(
             ) {
                 selectedDay?.let { day ->
                     val dayExpenses = dayExpensesMap[day] ?: emptyList()
-                    val daySum = dayExpenses.sumOf { it.entity.amount }
-                    val formattedDate = "$displayYear/${String.format("%02d", displayMonth)}/${String.format("%02d", day)}"
+                    val daySum = dayTotalsMap[day] ?: 0L
+                    val formattedDate = String.format(
+                        java.util.Locale.US,
+                        "%04d/%02d/%02d",
+                        displayYear,
+                        displayMonth,
+                        day
+                    )
 
                     Column(
                         modifier = Modifier
@@ -384,13 +399,13 @@ fun PersianMonthlyExpenseCalendarCard(
 
                             IconButton(
                                 onClick = { selectedDay = null },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "بستن",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -495,7 +510,7 @@ private fun formatCompactDailyAmount(amount: Long): String {
     return when {
         amount >= 1_000_000_000L -> {
             val b = amount / 1_000_000_000.0
-            "${String.format(java.util.Locale.US, "%.1f", b)} م"
+            "${String.format(java.util.Locale.US, "%.1f", b)} م.د"
         }
         amount >= 1_000_000L -> {
             val m = amount / 1_000_000.0

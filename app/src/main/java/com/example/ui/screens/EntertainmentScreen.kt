@@ -91,6 +91,7 @@ fun EntertainmentScreen(
     val allPuzzles by viewModel.entertainmentPuzzles.collectAsStateWithLifecycle()
     val packMeta by viewModel.entertainmentPackMeta.collectAsStateWithLifecycle()
     val downloadState by viewModel.entertainmentDownloadState.collectAsStateWithLifecycle()
+    val proverbState by viewModel.proverbState.collectAsStateWithLifecycle()
 
     var selectedGameKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedDifficultyKey by rememberSaveable { mutableStateOf(EntertainmentDifficulty.BEGINNER.key) }
@@ -237,6 +238,15 @@ fun EntertainmentScreen(
                 downloadState = downloadState,
                 onDownloadFullDatabase = { viewModel.downloadFullEntertainmentDatabase() },
                 onOpenGuide = { openGuide(null) }
+            )
+        }
+
+        // Offline «ضرب‌المثل روز ایرانی (۷۳۰ مثل آفلاین)» Banner Card
+        item(key = "iranian_proverb_entertainment_banner") {
+            com.example.ui.components.IranianProverbEntertainmentBannerCard(
+                state = proverbState,
+                onOpenReader = { viewModel.openProverbReader() },
+                onOpenCatalog = { tab -> viewModel.openProverbCatalog(tab) }
             )
         }
 

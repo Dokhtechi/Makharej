@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -487,28 +488,53 @@ fun PersianDailyCalendarCard(
                             )
                         }
 
+                        val toggleContentColor = when {
+                            isMonthlyCalendarExpanded -> Color.White
+                            isDark -> Color.White
+                            else -> Color(0xFF1E1B4B)
+                        }
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (isMonthlyCalendarExpanded) Color(0xFF4F46E5) else Color(0xFF4F46E5).copy(alpha = 0.14f)
+                            color = if (isMonthlyCalendarExpanded) {
+                                Color(0xFF4F46E5)
+                            } else if (isDark) {
+                                Color(0xFF4F46E5).copy(alpha = 0.32f)
+                            } else {
+                                Color(0xFF4F46E5).copy(alpha = 0.18f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isMonthlyCalendarExpanded) {
+                                    Color(0xFF4338CA)
+                                } else if (isDark) {
+                                    Color(0xFF818CF8).copy(alpha = 0.7f)
+                                } else {
+                                    Color(0xFF4338CA).copy(alpha = 0.45f)
+                                }
+                            ),
+                            modifier = Modifier.widthIn(min = 136.dp)
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                             ) {
                                 Text(
                                     text = if (isMonthlyCalendarExpanded) "بستن" else "باز کردن",
-                                    fontFamily = VazirmatnFontFamily,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isMonthlyCalendarExpanded) Color.White else if (isDark) Color(0xFFC7D2FE) else Color(0xFF4338CA),
+                                    style = TextStyle(
+                                        fontFamily = VazirmatnFontFamily,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = toggleContentColor,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false)
+                                    ),
                                     maxLines = 1,
                                     softWrap = false
                                 )
                                 Icon(
                                     imageVector = if (isMonthlyCalendarExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                                     contentDescription = if (isMonthlyCalendarExpanded) "بستن تقویم ماهانه" else "باز کردن تقویم ماهانه",
-                                    tint = if (isMonthlyCalendarExpanded) Color.White else if (isDark) Color(0xFFC7D2FE) else Color(0xFF4338CA),
+                                    tint = toggleContentColor,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }

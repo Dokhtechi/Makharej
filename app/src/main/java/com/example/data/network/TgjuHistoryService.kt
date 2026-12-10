@@ -1,14 +1,19 @@
 package com.example.data.network
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.example.utils.PersianDateHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -229,6 +234,23 @@ object TgjuHistoryService {
     private const val CACHE_HEADER_PREFIX_V2 = "TGJU_CACHE_V2"
     private const val CACHE_TTL_MS = 15 * 60_000L
     private const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
+    private const val MAX_RESPONSE_BYTES = 5_000_000
+    private const val CONNECT_TIMEOUT_MS = 9_000
+    private const val READ_TIMEOUT_MS = 11_000
+
+    private fun isNetworkAvailable(context: Context): Boolean {
+        return runCatching {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+        }.getOrDefault(true)
+    }
 
     private val START_1390_EPOCH_MS: Long by lazy {
         PersianDateHelper.jalaliToTimestamp(MIN_SHAMSI_YEAR, 1, 1)
@@ -276,6 +298,26 @@ object TgjuHistoryService {
         val now = System.currentTimeMillis()
         val cached = loadExistingCache(context, asset)
 
+        val isOnline = isNetworkAvailable(context)
+
+        // Fast-path when offline: serve cached history immediately without waiting for network timeouts
+        if (!isOnline) {
+            if (cached != null && cached.points.isNotEmpty()) {
+                return@withContext Result.success(
+                    TgjuHistoryLoadResult(
+                        points = appendLivePointIfNewer(cached.points, liveLatestPrice, now),
+                        source = TgjuHistorySource.DISK_CACHE_OFFLINE,
+                        lastSyncEpochMs = cached.fetchedAtMs,
+                        newlyAddedDaysCount = 0,
+                        isFullFrom1390Cached = cached.fullFrom1390Synced
+                    )
+                )
+            }
+            return@withContext Result.failure(
+                IllegalStateException("اتصال اینترنت برقرار نیست و داده کش‌شده‌ای برای نمودار ${asset.titleFa} روی گوشی موجود نیست.")
+            )
+        }
+
         // Case 1: Full archive since 1390 is already persisted in device cache
         if (cached != null && cached.fullFrom1390Synced && cached.points.size >= 5) {
             if (!forceRefresh && (now - cached.fetchedAtMs) < CACHE_TTL_MS) {
@@ -296,9 +338,10 @@ object TgjuHistoryService {
             // Fetch only a tiny delta window (+7 days overlap to refresh recent OHLC corrections)
             val deltaLength = (daysSinceLast + 7).coerceIn(10, 400)
 
+            val deltaDeadlineMs = now + 13_000L
             val deltaPoints = try {
                 withTimeoutOrNull(14_000L) {
-                    fetchIncrementalDeltaPoints(asset, deltaLength, now)
+                    fetchIncrementalDeltaPoints(asset, deltaLength, now, deltaDeadlineMs)
                 }.orEmpty()
             } catch (ce: CancellationException) {
                 throw ce
@@ -337,9 +380,10 @@ object TgjuHistoryService {
         }
 
         // Case 2: First-time full download back to 1390/01/01 (or upgrading legacy 10Y/5Y cache)
+        val fullDeadlineMs = now + 26_000L
         val fetchedPoints = try {
             withTimeoutOrNull(28_000L) {
-                fetchFullHistoryFrom1390FromNetwork(asset, now)
+                fetchFullHistoryFrom1390FromNetwork(asset, now, fullDeadlineMs)
             }.orEmpty()
         } catch (ce: CancellationException) {
             throw ce
@@ -348,7 +392,7 @@ object TgjuHistoryService {
         }
 
         if (fetchedPoints.isEmpty()) {
-            // Fall back to any partial/legacy disk cache if offline
+            // Fall back to any partial/legacy disk cache if offline or slow
             if (cached != null && cached.points.isNotEmpty()) {
                 return@withContext Result.success(
                     TgjuHistoryLoadResult(
@@ -361,7 +405,7 @@ object TgjuHistoryService {
                 )
             }
             return@withContext Result.failure(
-                IllegalStateException("اتصال اینترنت برقرار نیست و داده کش‌شده‌ای برای این نمودار روی گوشی موجود نیست.")
+                IllegalStateException("دریافت تاریخچه ${asset.titleFa} با کندی یا خطای شبکه مواجه شد. لطفاً مجدداً تلاش کنید.")
             )
         }
 
@@ -391,10 +435,12 @@ object TgjuHistoryService {
     private fun fetchIncrementalDeltaPoints(
         asset: TgjuChartAsset,
         deltaLength: Int,
-        nowMs: Long
+        nowMs: Long,
+        deadlineMs: Long
     ): List<TgjuHistoryPoint> {
         val symbolsToTry = listOf(asset.symbol) + asset.fallbackSymbols
         for (sym in symbolsToTry) {
+            if (System.currentTimeMillis() >= deadlineMs) break
             try {
                 val url = "https://api.tgju.org/v1/market/indicator/summary-table-data/$sym?length=$deltaLength&start=0&draw=1&_t=$nowMs"
                 val jsonText = downloadText(url, referer = "https://www.tgju.org/profile/$sym")
@@ -402,8 +448,18 @@ object TgjuHistoryService {
                     val parsed = parseSummaryTableJson(jsonText, asset)
                     if (parsed.isNotEmpty()) return parsed
                 }
+            } catch (_: UnknownHostException) {
+                break
+            } catch (_: NoRouteToHostException) {
+                break
             } catch (_: Exception) {
             }
+        }
+        if (asset == TgjuChartAsset.GRAM && System.currentTimeMillis() < deadlineMs) {
+            val fromSec = (nowMs / 1000L) - (deltaLength.toLong().coerceAtLeast(14L) * 86_400L)
+            val toSec = (nowMs / 1000L) + 86_400L
+            val nobitexDelta = fetchNobitexHistoryWindow(fromSec = fromSec, toSec = toSec, deadlineMs = deadlineMs)
+            if (nobitexDelta.isNotEmpty()) return nobitexDelta
         }
         return emptyList()
     }
@@ -414,24 +470,33 @@ object TgjuHistoryService {
      */
     private fun fetchFullHistoryFrom1390FromNetwork(
         asset: TgjuChartAsset,
-        nowMs: Long
+        nowMs: Long,
+        deadlineMs: Long
     ): List<TgjuHistoryPoint> {
         val symbolsToTry = listOf(asset.symbol) + asset.fallbackSymbols
         val targetOldestMs = START_1390_EPOCH_MS
         var bestPoints: List<TgjuHistoryPoint> = emptyList()
+        var dnsFailed = false
 
         // 1. Primary official TGJU historical archive endpoint (supports start/length pagination)
         for (sym in symbolsToTry) {
+            if (dnsFailed || System.currentTimeMillis() >= deadlineMs) break
             val collectedByDate = LinkedHashMap<String, TgjuHistoryPoint>()
             var startOffset = 0
             var page = 1
             val maxPages = 14
 
-            while (page <= maxPages) {
+            while (page <= maxPages && System.currentTimeMillis() < deadlineMs) {
                 val reqLength = if (page == 1) 6000 else 2000
                 val rawJson = try {
                     val url = "https://api.tgju.org/v1/market/indicator/summary-table-data/$sym?length=$reqLength&start=$startOffset&draw=$page&_t=$nowMs"
                     downloadText(url, referer = "https://www.tgju.org/profile/$sym")
+                } catch (_: UnknownHostException) {
+                    dnsFailed = true
+                    null
+                } catch (_: NoRouteToHostException) {
+                    dnsFailed = true
+                    null
                 } catch (_: Exception) {
                     null
                 }
@@ -469,8 +534,9 @@ object TgjuHistoryService {
         }
 
         // 2. Fallback: Try TGJU chart-summary-ajax or profile page embedded Highcharts data
-        if (bestPoints.size < 10) {
+        if (!dnsFailed && bestPoints.size < 10 && System.currentTimeMillis() < deadlineMs) {
             for (sym in symbolsToTry) {
+                if (System.currentTimeMillis() >= deadlineMs) break
                 try {
                     val chartAjaxUrl = "https://www.tgju.org/chart-summary-ajax/$sym?_t=$nowMs"
                     val text = downloadText(chartAjaxUrl, referer = "https://www.tgju.org/profile/$sym")
@@ -480,9 +546,15 @@ object TgjuHistoryService {
                             bestPoints = parsed
                         }
                     }
+                } catch (_: UnknownHostException) {
+                    dnsFailed = true
+                    break
+                } catch (_: NoRouteToHostException) {
+                    dnsFailed = true
+                    break
                 } catch (_: Exception) {
                 }
-                if (bestPoints.size >= 10) break
+                if (bestPoints.size >= 10 || System.currentTimeMillis() >= deadlineMs) break
 
                 try {
                     val profileHtml = downloadText("https://www.tgju.org/profile/$sym?_t=$nowMs", referer = "https://www.tgju.org/")
@@ -492,16 +564,30 @@ object TgjuHistoryService {
                             bestPoints = parsed
                         }
                     }
+                } catch (_: UnknownHostException) {
+                    dnsFailed = true
+                    break
+                } catch (_: NoRouteToHostException) {
+                    dnsFailed = true
+                    break
                 } catch (_: Exception) {
                 }
                 if (bestPoints.size >= 10) break
             }
         }
 
+        // 3. Dedicated Nobitex UDF history fallback for GRAM if TGJU returned too few rows
+        if (asset == TgjuChartAsset.GRAM && bestPoints.size < 5 && System.currentTimeMillis() < deadlineMs) {
+            val nobitexGramPoints = fetchFullNobitexGramHistoryFrom1390(nowMs, deadlineMs)
+            if (nobitexGramPoints.size > bestPoints.size) {
+                bestPoints = nobitexGramPoints
+            }
+        }
+
         return bestPoints
     }
 
-    private fun fetchFullNobitexGramHistoryFrom1390(nowMs: Long): List<TgjuHistoryPoint> {
+    private fun fetchFullNobitexGramHistoryFrom1390(nowMs: Long, deadlineMs: Long): List<TgjuHistoryPoint> {
         val start1390Sec = START_1390_EPOCH_MS / 1000L
         val chunkDaysSec = 450L * 86_400L
         val collected = LinkedHashMap<String, TgjuHistoryPoint>()
@@ -509,9 +595,9 @@ object TgjuHistoryService {
         var emptyChunksInARow = 0
 
         for (step in 0 until 14) {
-            if (windowTo <= start1390Sec) break
+            if (windowTo <= start1390Sec || System.currentTimeMillis() >= deadlineMs) break
             val windowFrom = (windowTo - chunkDaysSec).coerceAtLeast(start1390Sec)
-            val chunk = fetchNobitexHistoryWindow(fromSec = windowFrom, toSec = windowTo)
+            val chunk = fetchNobitexHistoryWindow(fromSec = windowFrom, toSec = windowTo, deadlineMs = deadlineMs)
             if (chunk.isEmpty()) {
                 emptyChunksInARow++
                 if (collected.isNotEmpty() || emptyChunksInARow >= 2) break
@@ -532,11 +618,12 @@ object TgjuHistoryService {
         return collected.values.sortedBy { it.epochMs }
     }
 
-    private fun fetchNobitexHistoryWindow(fromSec: Long, toSec: Long): List<TgjuHistoryPoint> {
+    private fun fetchNobitexHistoryWindow(fromSec: Long, toSec: Long, deadlineMs: Long): List<TgjuHistoryPoint> {
         val hosts = listOf("https://apiv2.nobitex.ir", "https://api.nobitex.ir")
         val symbols = listOf("GRAMUSDT", "1000GRAMUSDT")
         for (sym in symbols) {
             for (host in hosts) {
+                if (System.currentTimeMillis() >= deadlineMs) return emptyList()
                 try {
                     val url = "$host/market/udf/history?symbol=$sym&resolution=D&from=$fromSec&to=$toSec"
                     val jsonText = downloadText(url, referer = NobitexMarketService.GRAM_PAGE_URL)
@@ -544,6 +631,10 @@ object TgjuHistoryService {
                         val parsed = parseNobitexUdfHistoryJson(jsonText, convertRialsToTomans = false)
                         if (parsed.isNotEmpty()) return parsed
                     }
+                } catch (_: UnknownHostException) {
+                    return emptyList()
+                } catch (_: NoRouteToHostException) {
+                    return emptyList()
                 } catch (_: Exception) {
                 }
             }
@@ -1185,8 +1276,8 @@ object TgjuHistoryService {
     private fun downloadText(urlString: String, referer: String): String? {
         val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 15000
-            readTimeout = 25000
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
             useCaches = false
             setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
@@ -1203,7 +1294,19 @@ object TgjuHistoryService {
         }
         return try {
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-            connection.inputStream.bufferedReader().use { it.readText() }
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                val out = ByteArrayOutputStream()
+                var totalRead = 0
+                while (totalRead < MAX_RESPONSE_BYTES) {
+                    val remaining = MAX_RESPONSE_BYTES - totalRead
+                    val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    totalRead += read
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         } finally {
             connection.disconnect()
         }

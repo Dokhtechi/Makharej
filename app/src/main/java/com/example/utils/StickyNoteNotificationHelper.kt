@@ -1,5 +1,6 @@
 package com.example.utils
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -21,11 +23,13 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.provider.AlarmClock
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.data.model.StickyNoteColor
 import com.example.data.model.StickyNoteItem
 import com.example.data.model.StickyNoteStorage
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 import kotlin.math.PI
 import kotlin.math.exp
@@ -61,11 +65,19 @@ object StickyNoteSoundPlayer {
         return samples
     }
 
+    private val lastDingAtMs = AtomicLong(0L)
+
     /**
      * Plays the short "Ding!" chime asynchronously on notification audio stream, respecting silent/DND mode.
+     * Debounced to avoid overlapping AudioTrack instances and guarantees resource release in finally blocks.
      */
     fun playDing(context: Context) {
-        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val now = System.currentTimeMillis()
+        val prev = lastDingAtMs.get()
+        if (now - prev < 400L || !lastDingAtMs.compareAndSet(prev, now)) {
+            return
+        }
+        val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         if (audioManager != null && audioManager.ringerMode == AudioManager.RINGER_MODE_SILENT) {
             return
         }
@@ -82,26 +94,46 @@ object StickyNoteSoundPlayer {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(audioAttrs)
-                    .setAudioFormat(audioFormat)
-                    .setBufferSizeInBytes(byteLength)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
-                track.write(pcm, 0, pcm.size)
-                track.play()
-                Thread.sleep(DURATION_MS + 90L)
-                runCatching { track.stop() }
-                runCatching { track.release() }
-                true
+                var track: AudioTrack? = null
+                try {
+                    track = AudioTrack.Builder()
+                        .setAudioAttributes(audioAttrs)
+                        .setAudioFormat(audioFormat)
+                        .setBufferSizeInBytes(byteLength)
+                        .setTransferMode(AudioTrack.MODE_STATIC)
+                        .build()
+                    if (track.state != AudioTrack.STATE_INITIALIZED) {
+                        return@runCatching false
+                    }
+                    val written = track.write(pcm, 0, pcm.size)
+                    if (written <= 0) {
+                        return@runCatching false
+                    }
+                    track.play()
+                    Thread.sleep(DURATION_MS + 90L)
+                    true
+                } finally {
+                    track?.let { t ->
+                        runCatching {
+                            if (t.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                                t.stop()
+                            }
+                        }
+                        runCatching { t.release() }
+                    }
+                }
             }.getOrDefault(false)
 
             if (!played) {
                 runCatching {
-                    val tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-                    tg.startTone(ToneGenerator.TONE_PROP_BEEP, 180)
-                    Thread.sleep(240L)
-                    tg.release()
+                    var tg: ToneGenerator? = null
+                    try {
+                        tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
+                        tg.startTone(ToneGenerator.TONE_PROP_BEEP, 180)
+                        Thread.sleep(240L)
+                    } finally {
+                        runCatching { tg?.release() }
+                    }
                 }
             }
         }
@@ -200,66 +232,68 @@ object StickyNoteBitmapRenderer {
  */
 class StickyNoteAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val action = intent.action ?: return
-        val noteId = intent.getStringExtra(StickyNoteNotificationHelper.EXTRA_NOTE_ID) ?: return
+        runCatching {
+            val action = intent.action ?: return
+            val noteId = intent.getStringExtra(StickyNoteNotificationHelper.EXTRA_NOTE_ID) ?: return
 
-        when (action) {
-            StickyNoteNotificationHelper.ACTION_ALARM_TRIGGER -> {
-                val note = StickyNoteStorage.loadNotes(context).firstOrNull { it.id == noteId }
-                if (note != null && note.alarmEnabled) {
-                    StickyNoteNotificationHelper.showScheduledAlarmNotification(context, note)
-                    // One-shot alarm fired; keep note intact and mark alarm fired cleanly
-                    StickyNoteStorage.updateSingleNote(context, noteId) {
-                        it.copy(alarmEnabled = false, updatedAtMs = System.currentTimeMillis())
+            when (action) {
+                StickyNoteNotificationHelper.ACTION_ALARM_TRIGGER -> {
+                    val note = StickyNoteStorage.loadNotes(context).firstOrNull { it.id == noteId }
+                    if (note != null && note.alarmEnabled) {
+                        StickyNoteNotificationHelper.showScheduledAlarmNotification(context, note)
+                        // One-shot alarm fired; keep note intact and mark alarm fired cleanly
+                        StickyNoteStorage.updateSingleNote(context, noteId) {
+                            it.copy(alarmEnabled = false, updatedAtMs = System.currentTimeMillis())
+                        }
                     }
                 }
-            }
 
-            StickyNoteNotificationHelper.ACTION_POPUP_TRIGGER -> {
-                val note = StickyNoteStorage.loadNotes(context).firstOrNull { it.id == noteId }
-                if (note != null && note.popupReminderEnabled) {
-                    StickyNoteNotificationHelper.showHeadsUpPopupNotification(context, note)
-                    // Automatically reschedule next periodic pop-up
-                    StickyNoteNotificationHelper.scheduleNextPopup(context, note)
-                }
-            }
-
-            StickyNoteNotificationHelper.ACTION_SNOOZE_ALARM -> {
-                StickyNoteNotificationHelper.dismissNotification(
-                    context,
-                    StickyNoteNotificationHelper.alarmNotificationId(noteId)
-                )
-                val note = StickyNoteStorage.loadNotes(context).firstOrNull { it.id == noteId }
-                if (note != null) {
-                    StickyNoteStorage.updateSingleNote(context, noteId) {
-                        it.copy(alarmEnabled = true, updatedAtMs = System.currentTimeMillis())
+                StickyNoteNotificationHelper.ACTION_POPUP_TRIGGER -> {
+                    val note = StickyNoteStorage.loadNotes(context).firstOrNull { it.id == noteId }
+                    if (note != null && note.popupReminderEnabled) {
+                        StickyNoteNotificationHelper.showHeadsUpPopupNotification(context, note)
+                        // Automatically reschedule next periodic pop-up
+                        StickyNoteNotificationHelper.scheduleNextPopup(context, note)
                     }
-                    StickyNoteNotificationHelper.scheduleSnoozeAlarm(context, note, snoozeMinutes = 10)
                 }
-            }
 
-            StickyNoteNotificationHelper.ACTION_DISMISS_ALARM -> {
-                StickyNoteNotificationHelper.dismissNotification(
-                    context,
-                    StickyNoteNotificationHelper.alarmNotificationId(noteId)
-                )
-            }
-
-            StickyNoteNotificationHelper.ACTION_STOP_POPUP -> {
-                StickyNoteNotificationHelper.cancelPopupReminder(context, noteId)
-                StickyNoteNotificationHelper.dismissNotification(
-                    context,
-                    StickyNoteNotificationHelper.popupNotificationId(noteId)
-                )
-                StickyNoteStorage.updateSingleNote(context, noteId) {
-                    it.copy(popupReminderEnabled = false, updatedAtMs = System.currentTimeMillis())
+                StickyNoteNotificationHelper.ACTION_SNOOZE_ALARM -> {
+                    StickyNoteNotificationHelper.dismissNotification(
+                        context,
+                        StickyNoteNotificationHelper.alarmNotificationId(noteId)
+                    )
+                    val note = StickyNoteStorage.loadNotes(context).firstOrNull { it.id == noteId }
+                    if (note != null) {
+                        StickyNoteStorage.updateSingleNote(context, noteId) {
+                            it.copy(alarmEnabled = true, updatedAtMs = System.currentTimeMillis())
+                        }
+                        StickyNoteNotificationHelper.scheduleSnoozeAlarm(context, note, snoozeMinutes = 10)
+                    }
                 }
-            }
 
-            StickyNoteNotificationHelper.ACTION_UNPIN_NOTIFICATION -> {
-                StickyNoteNotificationHelper.dismissPinnedNotification(context, noteId)
-                StickyNoteStorage.updateSingleNote(context, noteId) {
-                    it.copy(pinInNotification = false, updatedAtMs = System.currentTimeMillis())
+                StickyNoteNotificationHelper.ACTION_DISMISS_ALARM -> {
+                    StickyNoteNotificationHelper.dismissNotification(
+                        context,
+                        StickyNoteNotificationHelper.alarmNotificationId(noteId)
+                    )
+                }
+
+                StickyNoteNotificationHelper.ACTION_STOP_POPUP -> {
+                    StickyNoteNotificationHelper.cancelPopupReminder(context, noteId)
+                    StickyNoteNotificationHelper.dismissNotification(
+                        context,
+                        StickyNoteNotificationHelper.popupNotificationId(noteId)
+                    )
+                    StickyNoteStorage.updateSingleNote(context, noteId) {
+                        it.copy(popupReminderEnabled = false, updatedAtMs = System.currentTimeMillis())
+                    }
+                }
+
+                StickyNoteNotificationHelper.ACTION_UNPIN_NOTIFICATION -> {
+                    StickyNoteNotificationHelper.dismissPinnedNotification(context, noteId)
+                    StickyNoteStorage.updateSingleNote(context, noteId) {
+                        it.copy(pinInNotification = false, updatedAtMs = System.currentTimeMillis())
+                    }
                 }
             }
         }
@@ -267,13 +301,23 @@ class StickyNoteAlarmReceiver : BroadcastReceiver() {
 }
 
 /**
- * Restores all active Sticky Note alarms, periodic pop-ups, and pinned notifications after device reboot.
+ * Restores all active Sticky Note alarms, periodic pop-ups, pinned notifications,
+ * and scheduled Loan Installment reminders after device reboot or app update.
  */
 class StickyNoteBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
-            val notes = StickyNoteStorage.loadNotes(context)
-            StickyNoteNotificationHelper.syncAllNotes(context, notes)
+        val action = intent.action ?: return
+        if (action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == "android.intent.action.QUICKBOOT_POWERON"
+        ) {
+            runCatching {
+                val notes = StickyNoteStorage.loadNotes(context)
+                StickyNoteNotificationHelper.syncAllNotes(context, notes)
+            }
+            runCatching {
+                LoanNotificationHelper.rescheduleAllActiveLoans(context)
+            }
         }
     }
 }
@@ -304,6 +348,17 @@ object StickyNoteNotificationHelper {
 
     private fun alarmRequestCode(noteId: String): Int = 71000 + (noteId.hashCode() and 0x1FFF)
     private fun popupRequestCode(noteId: String): Int = 81000 + (noteId.hashCode() and 0x1FFF)
+
+    fun hasNotificationPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
 
     fun createNotificationChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -423,6 +478,7 @@ object StickyNoteNotificationHelper {
      * Posts the scheduled Date/Time Alarm notification (alarm ringtone + Snooze/Dismiss actions).
      */
     fun showScheduledAlarmNotification(context: Context, note: StickyNoteItem) {
+        if (!hasNotificationPermission(context)) return
         createNotificationChannels(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val notifId = alarmNotificationId(note.id)
@@ -480,6 +536,7 @@ object StickyNoteNotificationHelper {
      * and plays the short crystal "Ding!" attention chime.
      */
     fun showHeadsUpPopupNotification(context: Context, note: StickyNoteItem) {
+        if (!hasNotificationPermission(context)) return
         createNotificationChannels(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val notifId = popupNotificationId(note.id)
@@ -540,6 +597,7 @@ object StickyNoteNotificationHelper {
      * Keeps a Sticky Note continuously visible in the Android notification drawer until unpinned.
      */
     fun showPinnedNotification(context: Context, note: StickyNoteItem) {
+        if (!hasNotificationPermission(context)) return
         createNotificationChannels(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val notifId = pinnedNotificationId(note.id)

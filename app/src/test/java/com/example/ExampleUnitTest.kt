@@ -1872,6 +1872,66 @@ class ExampleUnitTest {
     assertEquals("$0.00142", com.example.data.network.TgjuTopCryptoService.formatUsdPrice(0.00142))
     assertEquals("$0.0000185", com.example.data.network.TgjuTopCryptoService.formatUsdPrice(0.0000185))
   }
+
+  @Test
+  fun testIranianProverbs730CatalogAndCycle() {
+    val proverbs = com.example.data.proverbs.IranianProverbsRegistry.allProverbs
+    assertEquals("Expected exact 730 offline Iranian proverbs", 730, proverbs.size)
+    assertEquals((1..730).toList(), proverbs.map { it.id })
+
+    // Verify zero duplicate proverb texts after Persian normalization
+    val normalizedSet = mutableSetOf<String>()
+    proverbs.forEach { item ->
+      assertTrue("Category blank for ID ${item.id}", item.category.isNotBlank())
+      assertTrue("Proverb blank for ID ${item.id}", item.proverb.isNotBlank())
+      assertTrue("Meaning blank for ID ${item.id}", item.meaning.isNotBlank())
+      assertTrue("Usage blank for ID ${item.id}", item.usage.isNotBlank())
+      assertTrue("OriginStory blank for ID ${item.id}", item.originStory.isNotBlank())
+      assertTrue("Source blank for ID ${item.id}", item.source.isNotBlank())
+      assertFalse("Placeholder ellipsis in ID ${item.id}", item.proverb.contains("...") || item.proverb.contains("…"))
+      assertFalse("Placeholder ellipsis in origin ID ${item.id}", item.originStory.contains("...") || item.originStory.contains("…"))
+
+      val norm = com.example.data.proverbs.IranianProverbsRegistry
+        .normalizePersianForSearch(item.proverb)
+        .replace(Regex("[^\\p{L}\\p{N}]"), "")
+      assertTrue("Duplicate proverb detected at ID ${item.id}: ${item.proverb}", normalizedSet.add(norm))
+    }
+
+    // Verify search & share formatting
+    val searchResults = com.example.data.proverbs.IranianProverbsRegistry.search("شتر")
+    assertTrue("Expected search hits for شتر", searchResults.isNotEmpty())
+    val formatted = com.example.data.proverbs.IranianProverbsRegistry.formatForShare(proverbs.first())
+    assertTrue(formatted.contains(proverbs.first().proverb))
+    assertTrue(formatted.contains(proverbs.first().meaning))
+    assertTrue(formatted.contains(proverbs.first().originStory))
+    assertTrue(formatted.contains(proverbs.first().source))
+
+    // Verify 730 launches produce 730 unique non-repeating proverbs and wrap cleanly to cycle 2 on launch 731
+    var snapshot: com.example.data.proverbs.ProverbProgressSnapshot? = null
+    val shownInCycle1 = mutableSetOf<Int>()
+    repeat(730) {
+      snapshot = com.example.data.proverbs.ProverbCycleEngine.advanceForNewLaunch(snapshot, proverbs)
+      assertEquals(1, snapshot!!.cycleNumber)
+      assertTrue("Repeated proverb ID ${snapshot!!.currentId} in cycle 1", shownInCycle1.add(snapshot!!.currentId))
+    }
+    assertEquals(730, shownInCycle1.size)
+
+    // Toggle bookmark and confirm it is preserved across cycle reset
+    snapshot = com.example.data.proverbs.ProverbCycleEngine.toggleBookmark(snapshot!!, 1)
+    assertTrue(1 in snapshot!!.bookmarkedIds)
+
+    val launch731 = com.example.data.proverbs.ProverbCycleEngine.advanceForNewLaunch(snapshot, proverbs)
+    assertEquals(2, launch731.cycleNumber)
+    assertEquals(1, launch731.seenIds.size)
+    assertEquals(1, launch731.currentId)
+    assertTrue("Bookmarks must survive cycle reset", 1 in launch731.bookmarkedIds)
+
+    // Verify circular prev/next navigation
+    val prevFrom1 = com.example.data.proverbs.ProverbCycleEngine.stepPrevious(launch731, proverbs)
+    assertEquals(730, prevFrom1.currentId)
+    val nextFrom730 = com.example.data.proverbs.ProverbCycleEngine.stepNext(prevFrom1, proverbs)
+    assertEquals(1, nextFrom730.currentId)
+  }
 }
 
 

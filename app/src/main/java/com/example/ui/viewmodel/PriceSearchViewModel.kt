@@ -20,7 +20,9 @@ data class PriceSearchUiState(
     val isLoading: Boolean = false,
     val hasSearched: Boolean = false,
     val items: List<PriceProductItem> = emptyList(),
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isFromCache: Boolean = false,
+    val statusNotice: String? = null
 ) {
     val sortedItems: List<PriceProductItem>
         get() = when (sortOrder) {
@@ -37,7 +39,7 @@ data class PriceSearchUiState(
 
 class PriceSearchViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val service = PriceSearchService()
+    private val service = PriceSearchService(application.applicationContext)
     private var activeSearchJob: Job? = null
 
     private val _uiState = MutableStateFlow(PriceSearchUiState())
@@ -53,7 +55,9 @@ class PriceSearchViewModel(application: Application) : AndroidViewModel(applicat
             it.copy(
                 query = "",
                 isLoading = false,
-                errorMessage = null
+                errorMessage = null,
+                isFromCache = false,
+                statusNotice = null
             )
         }
     }
@@ -74,7 +78,9 @@ class PriceSearchViewModel(application: Application) : AndroidViewModel(applicat
         if (trimmed.isBlank()) {
             _uiState.update {
                 it.copy(
-                    errorMessage = "لطفاً نام کالا را وارد کنید (مثلاً: گوشی سامسونگ، هدفون یا لپ‌تاپ)."
+                    errorMessage = "لطفاً نام کالا را وارد کنید (مثلاً: گوشی سامسونگ، هدفون یا لپ‌تاپ).",
+                    isFromCache = false,
+                    statusNotice = null
                 )
             }
             return
@@ -87,7 +93,9 @@ class PriceSearchViewModel(application: Application) : AndroidViewModel(applicat
                     isLoading = true,
                     hasSearched = true,
                     lastSearchedQuery = trimmed,
-                    errorMessage = null
+                    errorMessage = null,
+                    isFromCache = false,
+                    statusNotice = null
                 )
             }
 
@@ -97,7 +105,9 @@ class PriceSearchViewModel(application: Application) : AndroidViewModel(applicat
                 it.copy(
                     isLoading = false,
                     items = response.items,
-                    errorMessage = response.errorMessage
+                    errorMessage = response.errorMessage,
+                    isFromCache = response.isFromCache,
+                    statusNotice = response.statusNotice
                 )
             }
         }

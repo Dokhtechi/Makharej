@@ -31,6 +31,7 @@ abstract class EntertainmentDatabase : RoomDatabase() {
                     EntertainmentDatabase::class.java,
                     "entertainment_puzzles.db"
                 )
+                    .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

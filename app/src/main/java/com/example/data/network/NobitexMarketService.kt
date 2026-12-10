@@ -2,12 +2,18 @@ package com.example.data.network
 
 import com.example.data.model.MarketRateItem
 import com.example.utils.PersianDateHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
+import java.net.NoRouteToHostException
 import java.net.URL
+import java.net.UnknownHostException
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -39,6 +45,19 @@ object NobitexMarketService {
         RegexOption.IGNORE_CASE
     )
 
+    private const val CONNECT_TIMEOUT_MS = 5_500
+    private const val READ_TIMEOUT_MS = 6_500
+    private const val MAX_RESPONSE_BYTES = 1_500_000
+    private const val COMBINED_BUDGET_MS = 14_000L
+    private const val TETHER_ONLY_BUDGET_MS = 10_000L
+
+    private val lastGoodTether = AtomicReference<MarketRateItem?>(null)
+    private val lastGoodGram = AtomicReference<MarketRateItem?>(null)
+
+    @Volatile
+    var lastStatusMessage: String? = null
+        private set
+
     data class NobitexExtractedRates(
         val tether: MarketRateItem? = null,
         val gram: MarketRateItem? = null
@@ -51,6 +70,10 @@ object NobitexMarketService {
         )
     }
 
+    private fun isOfflineException(t: Throwable): Boolean {
+        return t is UnknownHostException || t is NoRouteToHostException
+    }
+
     /**
      * Fetches Tether (USDT in Tomans) and GRAM (in USD / دلار) from Nobitex.
      */
@@ -59,133 +82,163 @@ object NobitexMarketService {
         previousGramUsd: Double = 0.0
     ): NobitexExtractedRates = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        val deadlineMs = now + COMBINED_BUDGET_MS
         var merged = NobitexExtractedRates()
+        var networkUnreachable = false
 
-        // 1. Primary: Official Nobitex /market/stats (usdt-rls + gram-usdt + gram-rls cross-rate)
-        for (host in API_HOSTS) {
-            if (merged.isComplete()) break
-            val combinedQuery = "srcCurrency=usdt,gram&dstCurrency=rls,usdt"
-            runCatching {
-                val getJson = downloadGet("$host/market/stats?$combinedQuery&_t=$now", GRAM_PAGE_URL)
-                if (!getJson.isNullOrBlank()) {
-                    merged = merged.mergeMissing(parseStatsJson(getJson, now))
-                }
-            }
-            if (merged.isComplete()) break
-            runCatching {
-                val postJson = downloadPostForm("$host/market/stats", combinedQuery, GRAM_PAGE_URL)
-                if (!postJson.isNullOrBlank()) {
-                    merged = merged.mergeMissing(parseStatsJson(postJson, now))
-                }
-            }
-        }
+        try {
+            withTimeoutOrNull(COMBINED_BUDGET_MS + 1_000L) {
+                // 1. Primary: Official Nobitex /market/stats (usdt-rls + gram-usdt + gram-rls cross-rate)
+                for (host in API_HOSTS) {
+                    if (merged.isComplete() || networkUnreachable || System.currentTimeMillis() >= deadlineMs) break
+                    val combinedQuery = "srcCurrency=usdt,gram&dstCurrency=rls,usdt"
+                    runCatching {
+                        val getJson = downloadGet("$host/market/stats?$combinedQuery&_t=$now", GRAM_PAGE_URL)
+                        if (!getJson.isNullOrBlank()) {
+                            merged = merged.mergeMissing(parseStatsJson(getJson, now))
+                        }
+                    }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
 
-        // 1b. Dedicated single-pair /market/stats calls if either market is still missing
-        if (merged.gram == null) {
-            for (host in API_HOSTS) {
-                if (merged.gram != null) break
-                val query = "srcCurrency=gram&dstCurrency=usdt"
-                runCatching {
-                    val json = downloadGet("$host/market/stats?$query&_t=$now", GRAM_PAGE_URL)
-                    if (!json.isNullOrBlank()) {
-                        parseStatsJson(json, now).gram?.let { merged = merged.copy(gram = it) }
+                    if (merged.isComplete() || networkUnreachable || System.currentTimeMillis() >= deadlineMs) break
+                    runCatching {
+                        val postJson = downloadPostForm("$host/market/stats", combinedQuery, GRAM_PAGE_URL)
+                        if (!postJson.isNullOrBlank()) {
+                            merged = merged.mergeMissing(parseStatsJson(postJson, now))
+                        }
+                    }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
+                }
+
+                // 1b. Dedicated single-pair /market/stats calls if either market is still missing
+                if (!networkUnreachable && merged.gram == null && System.currentTimeMillis() < deadlineMs) {
+                    for (host in API_HOSTS) {
+                        if (merged.gram != null || networkUnreachable || System.currentTimeMillis() >= deadlineMs) break
+                        val query = "srcCurrency=gram&dstCurrency=usdt"
+                        runCatching {
+                            val json = downloadGet("$host/market/stats?$query&_t=$now", GRAM_PAGE_URL)
+                            if (!json.isNullOrBlank()) {
+                                parseStatsJson(json, now).gram?.let { merged = merged.copy(gram = it) }
+                            }
+                        }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
                     }
                 }
-            }
-        }
-        if (merged.tether == null) {
-            for (host in API_HOSTS) {
-                if (merged.tether != null) break
-                val query = "srcCurrency=usdt&dstCurrency=rls"
-                runCatching {
-                    val json = downloadGet("$host/market/stats?$query&_t=$now", GRAM_PAGE_URL)
-                    if (!json.isNullOrBlank()) {
-                        parseStatsJson(json, now).tether?.let { merged = merged.copy(tether = it) }
+                if (!networkUnreachable && merged.tether == null && System.currentTimeMillis() < deadlineMs) {
+                    for (host in API_HOSTS) {
+                        if (merged.tether != null || networkUnreachable || System.currentTimeMillis() >= deadlineMs) break
+                        val query = "srcCurrency=usdt&dstCurrency=rls"
+                        runCatching {
+                            val json = downloadGet("$host/market/stats?$query&_t=$now", GRAM_PAGE_URL)
+                            if (!json.isNullOrBlank()) {
+                                parseStatsJson(json, now).tether?.let { merged = merged.copy(tether = it) }
+                            }
+                        }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
                     }
                 }
-            }
-        }
 
-        // 2. Secondary: Official Nobitex public orderbook endpoints (v3 then v2)
-        if (merged.tether == null) {
-            merged = merged.copy(
-                tether = fetchOrderbookTomanRate(
-                    symbol = "USDTIRT",
-                    key = "nobitex-usdt",
-                    title = "تتر (USDT)",
-                    minTomans = 10_000L,
-                    previousTomans = previousTetherTomans,
-                    nowMs = now
-                )
-            )
-        }
-        if (merged.gram == null) {
-            merged = merged.copy(
-                gram = fetchOrderbookUsdRate(
-                    symbol = "GRAMUSDT",
-                    key = "nobitex-gram",
-                    title = "گرام (GRAM)",
-                    previousUsd = previousGramUsd,
-                    nowMs = now
-                )
-            )
-        }
-
-        // 3. Cross-rate fallback for GRAM in USD via GRAMIRT ÷ USDTIRT if GRAMUSDT was unavailable
-        if (merged.gram == null) {
-            val usdtToman = merged.tether?.priceTomans?.takeIf { it > 0L } ?: previousTetherTomans
-            if (usdtToman > 0L) {
-                val gramTomanItem = fetchOrderbookTomanRate(
-                    symbol = "GRAMIRT",
-                    key = "nobitex-gram",
-                    title = "گرام (GRAM)",
-                    minTomans = 10L,
-                    previousTomans = 0L,
-                    nowMs = now
-                )
-                if (gramTomanItem != null && gramTomanItem.priceTomans > 0L) {
-                    val gramUsd = gramTomanItem.priceTomans.toDouble() / usdtToman.toDouble()
+                // 2. Secondary: Official Nobitex public orderbook endpoints (v3 then v2)
+                if (!networkUnreachable && merged.tether == null && System.currentTimeMillis() < deadlineMs) {
                     merged = merged.copy(
-                        gram = buildUsdRateItem(
-                            key = "nobitex-gram",
-                            title = "گرام (GRAM)",
-                            priceUsd = gramUsd,
-                            diffUsd = if (previousGramUsd > 0.0) abs(gramUsd - previousGramUsd) else 0.0,
-                            changePct = if (previousGramUsd > 0.0) abs((gramUsd - previousGramUsd) / previousGramUsd) * 100.0 else 0.0,
-                            isPositive = previousGramUsd <= 0.0 || gramUsd >= previousGramUsd,
-                            nowMs = now
+                        tether = fetchOrderbookTomanRate(
+                            symbol = "USDTIRT",
+                            key = "nobitex-usdt",
+                            title = "تتر (USDT)",
+                            minTomans = 10_000L,
+                            previousTomans = previousTetherTomans,
+                            nowMs = now,
+                            deadlineMs = deadlineMs
                         )
                     )
                 }
-            }
-        }
+                if (!networkUnreachable && merged.gram == null && System.currentTimeMillis() < deadlineMs) {
+                    merged = merged.copy(
+                        gram = fetchOrderbookUsdRate(
+                            symbol = "GRAMUSDT",
+                            key = "nobitex-gram",
+                            title = "گرام (GRAM)",
+                            previousUsd = previousGramUsd,
+                            nowMs = now,
+                            deadlineMs = deadlineMs
+                        )
+                    )
+                }
 
-        // 4. Direct HTML / embedded SSR JSON fallback from https://nobitex.ir/price/gram (and /price/usdt)
-        if (!merged.isComplete()) {
-            val refUsdt = merged.tether?.priceTomans?.takeIf { it > 0L } ?: previousTetherTomans
-            runCatching {
-                val gramHtml = downloadGet("$GRAM_PAGE_URL?_t=$now", "https://nobitex.ir/")
-                if (!gramHtml.isNullOrBlank()) {
-                    if (merged.tether == null) {
-                        parseTetherFromPageHtml(gramHtml, now)?.let { merged = merged.copy(tether = it) }
-                    }
-                    if (merged.gram == null) {
-                        val effectiveUsdt = merged.tether?.priceTomans?.takeIf { it > 0L } ?: refUsdt
-                        parseGramFromPageHtml(gramHtml, effectiveUsdt, now)?.let { merged = merged.copy(gram = it) }
+                // 3. Cross-rate fallback for GRAM in USD via GRAMIRT ÷ USDTIRT if GRAMUSDT was unavailable
+                if (!networkUnreachable && merged.gram == null && System.currentTimeMillis() < deadlineMs) {
+                    val usdtToman = merged.tether?.priceTomans?.takeIf { it > 0L } ?: previousTetherTomans
+                    if (usdtToman > 0L) {
+                        val gramTomanItem = fetchOrderbookTomanRate(
+                            symbol = "GRAMIRT",
+                            key = "nobitex-gram",
+                            title = "گرام (GRAM)",
+                            minTomans = 10L,
+                            previousTomans = 0L,
+                            nowMs = now,
+                            deadlineMs = deadlineMs
+                        )
+                        if (gramTomanItem != null && gramTomanItem.priceTomans > 0L) {
+                            val gramUsd = gramTomanItem.priceTomans.toDouble() / usdtToman.toDouble()
+                            merged = merged.copy(
+                                gram = buildUsdRateItem(
+                                    key = "nobitex-gram",
+                                    title = "گرام (GRAM)",
+                                    priceUsd = gramUsd,
+                                    diffUsd = if (previousGramUsd > 0.0) abs(gramUsd - previousGramUsd) else 0.0,
+                                    changePct = if (previousGramUsd > 0.0) abs((gramUsd - previousGramUsd) / previousGramUsd) * 100.0 else 0.0,
+                                    isPositive = previousGramUsd <= 0.0 || gramUsd >= previousGramUsd,
+                                    nowMs = now
+                                )
+                            )
+                        }
                     }
                 }
-            }
-        }
-        if (merged.tether == null) {
-            runCatching {
-                val usdtHtml = downloadGet("$USDT_PAGE_URL?_t=$now", GRAM_PAGE_URL)
-                if (!usdtHtml.isNullOrBlank()) {
-                    parseTetherFromPageHtml(usdtHtml, now)?.let { merged = merged.copy(tether = it) }
+
+                // 4. Direct HTML / embedded SSR JSON fallback from https://nobitex.ir/price/gram (and /price/usdt)
+                if (!networkUnreachable && !merged.isComplete() && System.currentTimeMillis() < deadlineMs) {
+                    val refUsdt = merged.tether?.priceTomans?.takeIf { it > 0L } ?: previousTetherTomans
+                    runCatching {
+                        val gramHtml = downloadGet("$GRAM_PAGE_URL?_t=$now", "https://nobitex.ir/")
+                        if (!gramHtml.isNullOrBlank()) {
+                            if (merged.tether == null) {
+                                parseTetherFromPageHtml(gramHtml, now)?.let { merged = merged.copy(tether = it) }
+                            }
+                            if (merged.gram == null) {
+                                val effectiveUsdt = merged.tether?.priceTomans?.takeIf { it > 0L } ?: refUsdt
+                                parseGramFromPageHtml(gramHtml, effectiveUsdt, now)?.let { merged = merged.copy(gram = it) }
+                            }
+                        }
+                    }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
+                }
+                if (!networkUnreachable && merged.tether == null && System.currentTimeMillis() < deadlineMs) {
+                    runCatching {
+                        val usdtHtml = downloadGet("$USDT_PAGE_URL?_t=$now", GRAM_PAGE_URL)
+                        if (!usdtHtml.isNullOrBlank()) {
+                            parseTetherFromPageHtml(usdtHtml, now)?.let { merged = merged.copy(tether = it) }
+                        }
+                    }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
         }
 
-        merged
+        merged.tether?.let { lastGoodTether.set(it) }
+        merged.gram?.let { lastGoodGram.set(it) }
+
+        val finalTether = merged.tether ?: lastGoodTether.get()?.copy(
+            sourceLabel = "$SOURCE_LABEL (کش محلی)"
+        )
+        val finalGram = merged.gram ?: lastGoodGram.get()?.copy(
+            sourceLabel = "$SOURCE_LABEL (کش محلی)"
+        )
+
+        lastStatusMessage = when {
+            merged.isComplete() -> null
+            networkUnreachable -> "اتصال به نوبیتکس برقرار نشد؛ بررسی اتصال اینترنت."
+            !merged.hasAny() -> "پاسخی از سرور نوبیتکس دریافت نشد."
+            else -> "برخی نرخ‌ها از کش محلی نوبیتکس بازیابی شد."
+        }
+
+        NobitexExtractedRates(tether = finalTether, gram = finalGram)
     }
 
     /**
@@ -193,45 +246,76 @@ object NobitexMarketService {
      */
     suspend fun fetchTetherOnly(previousTetherTomans: Long = 0L): MarketRateItem? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        val deadlineMs = now + TETHER_ONLY_BUDGET_MS
+        var networkUnreachable = false
 
-        // 1. Primary: Nobitex /market/stats for usdt-rls
-        for (host in API_HOSTS) {
-            val query = "srcCurrency=usdt&dstCurrency=rls"
-            runCatching {
-                val getJson = downloadGet("$host/market/stats?$query&_t=$now", GRAM_PAGE_URL)
-                if (!getJson.isNullOrBlank()) {
-                    parseStatsJson(getJson, now).tether?.let { return@withContext it }
+        val liveItem: MarketRateItem? = try {
+            withTimeoutOrNull(TETHER_ONLY_BUDGET_MS + 1_000L) {
+                // 1. Primary: Nobitex /market/stats for usdt-rls
+                for (host in API_HOSTS) {
+                    if (networkUnreachable || System.currentTimeMillis() >= deadlineMs) break
+                    val query = "srcCurrency=usdt&dstCurrency=rls"
+                    runCatching {
+                        val getJson = downloadGet("$host/market/stats?$query&_t=$now", GRAM_PAGE_URL)
+                        if (!getJson.isNullOrBlank()) {
+                            parseStatsJson(getJson, now).tether?.let { return@withTimeoutOrNull it }
+                        }
+                    }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
+
+                    if (networkUnreachable || System.currentTimeMillis() >= deadlineMs) break
+                    runCatching {
+                        val postJson = downloadPostForm("$host/market/stats", query, GRAM_PAGE_URL)
+                        if (!postJson.isNullOrBlank()) {
+                            parseStatsJson(postJson, now).tether?.let { return@withTimeoutOrNull it }
+                        }
+                    }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
                 }
-            }
-            runCatching {
-                val postJson = downloadPostForm("$host/market/stats", query, GRAM_PAGE_URL)
-                if (!postJson.isNullOrBlank()) {
-                    parseStatsJson(postJson, now).tether?.let { return@withContext it }
+
+                // 2. Secondary: Nobitex orderbook USDTIRT
+                if (!networkUnreachable && System.currentTimeMillis() < deadlineMs) {
+                    fetchOrderbookTomanRate(
+                        symbol = "USDTIRT",
+                        key = "nobitex-usdt",
+                        title = "تتر (USDT)",
+                        minTomans = 10_000L,
+                        previousTomans = previousTetherTomans,
+                        nowMs = now,
+                        deadlineMs = deadlineMs
+                    )?.let { return@withTimeoutOrNull it }
                 }
+
+                // 3. Direct HTML fallback from nobitex.ir/price/gram and nobitex.ir/price/usdt
+                if (!networkUnreachable && System.currentTimeMillis() < deadlineMs) {
+                    for (pageUrl in listOf(GRAM_PAGE_URL, USDT_PAGE_URL)) {
+                        if (networkUnreachable || System.currentTimeMillis() >= deadlineMs) break
+                        runCatching {
+                            val html = downloadGet("$pageUrl?_t=$now", "https://nobitex.ir/")
+                            if (!html.isNullOrBlank()) {
+                                parseTetherFromPageHtml(html, now)?.let { return@withTimeoutOrNull it }
+                            }
+                        }.onFailure { if (isOfflineException(it)) networkUnreachable = true }
+                    }
+                }
+                null
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
         }
 
-        // 2. Secondary: Nobitex orderbook USDTIRT
-        fetchOrderbookTomanRate(
-            symbol = "USDTIRT",
-            key = "nobitex-usdt",
-            title = "تتر (USDT)",
-            minTomans = 10_000L,
-            previousTomans = previousTetherTomans,
-            nowMs = now
-        )?.let { return@withContext it }
-
-        // 3. Direct HTML fallback from nobitex.ir/price/gram and nobitex.ir/price/usdt
-        for (pageUrl in listOf(GRAM_PAGE_URL, USDT_PAGE_URL)) {
-            runCatching {
-                val html = downloadGet("$pageUrl?_t=$now", "https://nobitex.ir/")
-                if (!html.isNullOrBlank()) {
-                    parseTetherFromPageHtml(html, now)?.let { return@withContext it }
-                }
-            }
+        if (liveItem != null) {
+            lastGoodTether.set(liveItem)
+            lastStatusMessage = null
+            return@withContext liveItem
         }
 
-        null
+        lastStatusMessage = if (networkUnreachable) {
+            "اتصال اینترنت برای دریافت نرخ تتر از نوبیتکس برقرار نیست."
+        } else {
+            "پاسخی از سرور نوبیتکس برای نرخ تتر دریافت نشد."
+        }
+        lastGoodTether.get()?.copy(sourceLabel = "$SOURCE_LABEL (کش محلی)")
     }
 
     private fun fetchOrderbookTomanRate(
@@ -240,10 +324,13 @@ object NobitexMarketService {
         title: String,
         minTomans: Long,
         previousTomans: Long,
-        nowMs: Long
+        nowMs: Long,
+        deadlineMs: Long = Long.MAX_VALUE
     ): MarketRateItem? {
         for (host in API_HOSTS) {
             for (version in listOf("v3", "v2")) {
+                if (System.currentTimeMillis() >= deadlineMs) return null
+                var offline = false
                 runCatching {
                     val json = downloadGet("$host/$version/orderbook/$symbol?_t=$nowMs", GRAM_PAGE_URL)
                     if (!json.isNullOrBlank()) {
@@ -256,7 +343,8 @@ object NobitexMarketService {
                             nowMs = nowMs
                         )?.let { return it }
                     }
-                }
+                }.onFailure { if (isOfflineException(it)) offline = true }
+                if (offline) return null
             }
         }
         return null
@@ -267,10 +355,13 @@ object NobitexMarketService {
         key: String,
         title: String,
         previousUsd: Double,
-        nowMs: Long
+        nowMs: Long,
+        deadlineMs: Long = Long.MAX_VALUE
     ): MarketRateItem? {
         for (host in API_HOSTS) {
             for (version in listOf("v3", "v2")) {
+                if (System.currentTimeMillis() >= deadlineMs) return null
+                var offline = false
                 runCatching {
                     val json = downloadGet("$host/$version/orderbook/$symbol?_t=$nowMs", GRAM_PAGE_URL)
                     if (!json.isNullOrBlank()) {
@@ -282,7 +373,8 @@ object NobitexMarketService {
                             nowMs = nowMs
                         )?.let { return it }
                     }
-                }
+                }.onFailure { if (isOfflineException(it)) offline = true }
+                if (offline) return null
             }
         }
         return null
@@ -770,11 +862,27 @@ object NobitexMarketService {
         return cleaned.toDoubleOrNull()
     }
 
+    private fun readBoundedStream(connection: HttpURLConnection): String {
+        return connection.inputStream.use { input ->
+            val buffer = ByteArray(8192)
+            val out = ByteArrayOutputStream()
+            var totalRead = 0
+            while (totalRead < MAX_RESPONSE_BYTES) {
+                val remaining = MAX_RESPONSE_BYTES - totalRead
+                val read = input.read(buffer, 0, minOf(buffer.size, remaining))
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+                totalRead += read
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
+
     private fun downloadGet(urlString: String, referer: String): String? {
         val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 12_000
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
             useCaches = false
             setRequestProperty("Cache-Control", "no-cache, no-store, must-revalidate")
@@ -790,7 +898,7 @@ object NobitexMarketService {
         }
         return try {
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-            connection.inputStream.bufferedReader().use { it.readText() }
+            readBoundedStream(connection)
         } finally {
             connection.disconnect()
         }
@@ -800,8 +908,8 @@ object NobitexMarketService {
         val connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = 10_000
-            readTimeout = 12_000
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
             instanceFollowRedirects = true
             useCaches = false
             setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
@@ -819,7 +927,7 @@ object NobitexMarketService {
                 writer.flush()
             }
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-            connection.inputStream.bufferedReader().use { it.readText() }
+            readBoundedStream(connection)
         } finally {
             connection.disconnect()
         }

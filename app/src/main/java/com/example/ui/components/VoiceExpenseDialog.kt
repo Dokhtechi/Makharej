@@ -82,6 +82,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.ui.theme.ScaledDialogContent
 import com.example.ui.theme.appSecondaryTextColor
 import com.example.ui.theme.appTextColor
@@ -163,10 +166,24 @@ fun VoiceExpenseDialog(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAudioPermission = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val speechRecognizer = remember(context, recognizerAvailable) {
         if (recognizerAvailable) {
             try {
-                SpeechRecognizer.createSpeechRecognizer(context)
+                SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
             } catch (_: Exception) {
                 null
             }
@@ -264,20 +281,30 @@ fun VoiceExpenseDialog(
 
             override fun onError(error: Int) {
                 rmsLevel = 0f
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    hasAudioPermission = false
+                    isListening = false
+                    keepListeningMode = false
+                    retryJob?.cancel()
+                    errorMessage = "دسترسی میکروفون لازم است؛ روی دکمه اعطای دسترسی بزنید."
+                    statusMessage = "دسترسی میکروفون داده نشد"
+                    return
+                }
+
                 val isQuietTimeout = (error == SpeechRecognizer.ERROR_NO_MATCH ||
                     error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ||
                     error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
 
                 // Patiently restart listening if the user hasn't started speaking yet
-                if (isQuietTimeout && keepListeningMode && !isDisposed && autoRestartCount < 10) {
+                if (isQuietTimeout && keepListeningMode && hasAudioPermission && !isDisposed && autoRestartCount < 6) {
                     autoRestartCount += 1
                     isListening = true
                     errorMessage = ""
                     statusMessage = "همچنان منتظر صحبت شما... (می‌توانید صحبت کنید یا دکمه توقف را بزنید)"
                     retryJob?.cancel()
                     retryJob = coroutineScope.launch {
-                        delay(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 450L else 220L)
-                        if (keepListeningMode && !isDisposed) {
+                        delay(if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) 500L else 280L)
+                        if (keepListeningMode && hasAudioPermission && !isDisposed) {
                             try {
                                 speechRecognizer.cancel()
                                 speechRecognizer.startListening(buildSpeechIntent())
@@ -318,12 +345,12 @@ fun VoiceExpenseDialog(
                     transcript = best
                     errorMessage = ""
                     statusMessage = "گفتار شما با موفقیت تحلیل شد"
-                } else if (keepListeningMode && !isDisposed && autoRestartCount < 10) {
+                } else if (keepListeningMode && hasAudioPermission && !isDisposed && autoRestartCount < 6) {
                     autoRestartCount += 1
                     retryJob?.cancel()
                     retryJob = coroutineScope.launch {
-                        delay(220L)
-                        if (keepListeningMode && !isDisposed) {
+                        delay(280L)
+                        if (keepListeningMode && hasAudioPermission && !isDisposed) {
                             try {
                                 speechRecognizer.startListening(buildSpeechIntent())
                             } catch (_: Exception) {
@@ -355,7 +382,9 @@ fun VoiceExpenseDialog(
             isDisposed = true
             keepListeningMode = false
             retryJob?.cancel()
+            retryJob = null
             try {
+                speechRecognizer?.setRecognitionListener(null)
                 speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
             } catch (_: Exception) {

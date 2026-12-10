@@ -36,5 +36,7 @@ data class PriceProductItem(
 data class PriceSearchResponse(
     val query: String,
     val items: List<PriceProductItem>,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val isFromCache: Boolean = false,
+    val statusNotice: String? = null
 )

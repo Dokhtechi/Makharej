@@ -59,8 +59,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,6 +115,8 @@ fun ReportsScreen(
 ) {
     var currentSection by remember(initialSection) { mutableStateOf(initialSection) }
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isExporting by remember { mutableStateOf(false) }
     val filterState by viewModel.reportsFilter.collectAsStateWithLifecycle()
     val selectedFolder by viewModel.selectedReportFolder.collectAsStateWithLifecycle()
     val totalAmount by viewModel.reportTotalAmount.collectAsStateWithLifecycle()
@@ -151,50 +157,13 @@ fun ReportsScreen(
         if (searchQuery.isBlank()) {
             emptyList()
         } else {
-            val q = PersianDateHelper.toEnglishDigits(searchQuery)
-                .lowercase()
-                .replace("ي", "ی")
-                .replace("ك", "ک")
-                .replace("ة", "ه")
-                .replace("آ", "ا")
-                .replace("أ", "ا")
-                .replace("إ", "ا")
-                .trim()
+            val q = normalizeReportSearchText(searchQuery)
             allExpandedExpenses.filter { item ->
-                val titleNorm = item.entity.title.lowercase()
-                    .replace("ي", "ی")
-                    .replace("ك", "ک")
-                    .replace("ة", "ه")
-                    .replace("آ", "ا")
-                    .replace("أ", "ا")
-                    .replace("إ", "ا")
-                val folderNorm = item.effectiveFolder.lowercase()
-                    .replace("ي", "ی")
-                    .replace("ك", "ک")
-                    .replace("ة", "ه")
-                    .replace("آ", "ا")
-                    .replace("أ", "ا")
-                    .replace("إ", "ا")
-                val customFolderNorm = (item.entity.customFolder ?: "").lowercase()
-                    .replace("ي", "ی")
-                    .replace("ك", "ک")
-                    .replace("ة", "ه")
-                    .replace("آ", "ا")
-                    .replace("أ", "ا")
-                    .replace("إ", "ا")
-                val noteNorm = item.entity.note.lowercase()
-                    .replace("ي", "ی")
-                    .replace("ك", "ک")
-                    .replace("ة", "ه")
-                    .replace("آ", "ا")
-                    .replace("أ", "ا")
-                    .replace("إ", "ا")
-
-                titleNorm.contains(q) ||
-                folderNorm.contains(q) ||
-                customFolderNorm.contains(q) ||
-                noteNorm.contains(q) ||
-                item.entity.shamsiDateString.contains(q)
+                normalizeReportSearchText(item.entity.title).contains(q) ||
+                normalizeReportSearchText(item.effectiveFolder).contains(q) ||
+                normalizeReportSearchText(item.entity.customFolder.orEmpty()).contains(q) ||
+                normalizeReportSearchText(item.entity.note).contains(q) ||
+                PersianDateHelper.toEnglishDigits(item.entity.shamsiDateString).contains(q)
             }.sortedWith(
                 compareByDescending<com.example.data.model.ResolvedExpense> { it.entity.shamsiDateString }
                     .thenByDescending { it.entity.timestamp }
@@ -225,15 +194,17 @@ fun ReportsScreen(
     var showStartDatePicker by remember { mutableStateOf(false) }
     var showEndDatePicker by remember { mutableStateOf(false) }
 
-    val presets = listOf(
-        "این ماه",
-        "ماه گذشته",
-        "3 ماه اخیر",
-        "4 ماه اخیر",
-        "5 ماه اخیر",
-        "6 ماه اخیر",
-        "کل سال جاری"
-    )
+    val presets = remember {
+        listOf(
+            "این ماه",
+            "ماه گذشته",
+            "3 ماه اخیر",
+            "4 ماه اخیر",
+            "5 ماه اخیر",
+            "6 ماه اخیر",
+            "کل سال جاری"
+        )
+    }
 
     // Combine distinct folder names from custom folders and folder summaries without duplicate tabs,
     // and sort them intelligently: Highest expense first, then descending, and folders with 0 expense at the end!
@@ -375,33 +346,51 @@ fun ReportsScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(9.dp))
-                            .clickable {
+                            .clickable(enabled = !isExporting) {
                                 if (exportExpenses.isEmpty()) {
                                     Toast.makeText(context, "هیچ هزینه‌ای برای خروجی گرفتن وجود ندارد", Toast.LENGTH_SHORT).show()
                                     return@clickable
                                 }
+                                isExporting = true
+                                val expensesSnapshot = exportExpenses.toList()
+                                val startSnap = filterState.startDate
+                                val endSnap = filterState.endDate
+                                val folderSnap = exportFolderTitle
+                                val querySnap = searchQuery
                                 Toast.makeText(context, "در حال ایجاد فایل اکسل...", Toast.LENGTH_SHORT).show()
-                                val reportData = ReportTableExporter.processExpenses(
-                                    expenses = exportExpenses,
-                                    startDate = filterState.startDate,
-                                    endDate = filterState.endDate,
-                                    selectedFolder = exportFolderTitle
-                                )
-                                val xlsxBytes = ReportTableExporter.createExcelWorkbook(reportData)
-                                val cleanStart = filterState.startDate.replace("/", "-")
-                                val cleanEnd = filterState.endDate.replace("/", "-")
-                                val fileName = if (searchQuery.isNotBlank()) {
-                                    "Gozaresh_Hazineha_Jostojoo_${searchQuery.trim().replace(" ", "_")}.xlsx"
-                                } else {
-                                    "Gozaresh_Hazineha_${cleanStart}_ta_${cleanEnd}.xlsx"
+                                coroutineScope.launch {
+                                    try {
+                                        val (xlsxBytes, fileName) = withContext(Dispatchers.IO) {
+                                            val reportData = ReportTableExporter.processExpenses(
+                                                expenses = expensesSnapshot,
+                                                startDate = startSnap,
+                                                endDate = endSnap,
+                                                selectedFolder = folderSnap
+                                            )
+                                            val bytes = ReportTableExporter.createExcelWorkbook(reportData)
+                                            val cleanStart = startSnap.replace("/", "-")
+                                            val cleanEnd = endSnap.replace("/", "-")
+                                            val safeQuery = querySnap.trim().replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+                                            val name = if (querySnap.isNotBlank()) {
+                                                "Gozaresh_Hazineha_Jostojoo_${safeQuery.ifBlank { "search" }}.xlsx"
+                                            } else {
+                                                "Gozaresh_Hazineha_${cleanStart}_ta_${cleanEnd}.xlsx"
+                                            }
+                                            bytes to name
+                                        }
+                                        ReportTableExporter.shareGeneratedFile(
+                                            context = context,
+                                            fileBytes = xlsxBytes,
+                                            fileName = fileName,
+                                            mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                            chooserTitle = "اشتراک‌گذاری و باز کردن فایل اکسل"
+                                        )
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "خطا در ایجاد فایل اکسل. دوباره تلاش کنید.", Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        isExporting = false
+                                    }
                                 }
-                                ReportTableExporter.shareGeneratedFile(
-                                    context = context,
-                                    fileBytes = xlsxBytes,
-                                    fileName = fileName,
-                                    mimeType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                    chooserTitle = "اشتراک‌گذاری و باز کردن فایل اکسل"
-                                )
                             }
                     ) {
                         Row(
@@ -435,33 +424,52 @@ fun ReportsScreen(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(9.dp))
-                            .clickable {
+                            .clickable(enabled = !isExporting) {
                                 if (exportExpenses.isEmpty()) {
                                     Toast.makeText(context, "هیچ هزینه‌ای برای خروجی گرفتن وجود ندارد", Toast.LENGTH_SHORT).show()
                                     return@clickable
                                 }
+                                isExporting = true
+                                val expensesSnapshot = exportExpenses.toList()
+                                val startSnap = filterState.startDate
+                                val endSnap = filterState.endDate
+                                val folderSnap = exportFolderTitle
+                                val querySnap = searchQuery
+                                val appContext = context.applicationContext
                                 Toast.makeText(context, "در حال ایجاد فایل PDF...", Toast.LENGTH_SHORT).show()
-                                val reportData = ReportTableExporter.processExpenses(
-                                    expenses = exportExpenses,
-                                    startDate = filterState.startDate,
-                                    endDate = filterState.endDate,
-                                    selectedFolder = exportFolderTitle
-                                )
-                                val pdfBytes = ReportTableExporter.createPdfDocument(context, reportData)
-                                val cleanStart = filterState.startDate.replace("/", "-")
-                                val cleanEnd = filterState.endDate.replace("/", "-")
-                                val fileName = if (searchQuery.isNotBlank()) {
-                                    "Gozaresh_Hazineha_Jostojoo_${searchQuery.trim().replace(" ", "_")}.pdf"
-                                } else {
-                                    "Gozaresh_Hazineha_${cleanStart}_ta_${cleanEnd}.pdf"
+                                coroutineScope.launch {
+                                    try {
+                                        val (pdfBytes, fileName) = withContext(Dispatchers.IO) {
+                                            val reportData = ReportTableExporter.processExpenses(
+                                                expenses = expensesSnapshot,
+                                                startDate = startSnap,
+                                                endDate = endSnap,
+                                                selectedFolder = folderSnap
+                                            )
+                                            val bytes = ReportTableExporter.createPdfDocument(appContext, reportData)
+                                            val cleanStart = startSnap.replace("/", "-")
+                                            val cleanEnd = endSnap.replace("/", "-")
+                                            val safeQuery = querySnap.trim().replace(Regex("[^\\p{L}\\p{N}_-]+"), "_")
+                                            val name = if (querySnap.isNotBlank()) {
+                                                "Gozaresh_Hazineha_Jostojoo_${safeQuery.ifBlank { "search" }}.pdf"
+                                            } else {
+                                                "Gozaresh_Hazineha_${cleanStart}_ta_${cleanEnd}.pdf"
+                                            }
+                                            bytes to name
+                                        }
+                                        ReportTableExporter.shareGeneratedFile(
+                                            context = context,
+                                            fileBytes = pdfBytes,
+                                            fileName = fileName,
+                                            mimeType = "application/pdf",
+                                            chooserTitle = "اشتراک‌گذاری و باز کردن فایل PDF"
+                                        )
+                                    } catch (_: Exception) {
+                                        Toast.makeText(context, "خطا در ایجاد فایل PDF. دوباره تلاش کنید.", Toast.LENGTH_SHORT).show()
+                                    } finally {
+                                        isExporting = false
+                                    }
                                 }
-                                ReportTableExporter.shareGeneratedFile(
-                                    context = context,
-                                    fileBytes = pdfBytes,
-                                    fileName = fileName,
-                                    mimeType = "application/pdf",
-                                    chooserTitle = "اشتراک‌گذاری و باز کردن فایل PDF"
-                                )
                             }
                     ) {
                         Row(
@@ -782,7 +790,7 @@ fun ReportsScreen(
                         }
 
                         // Specific Folder chips (e.g. اینترنت، سوپرمارکت، بنزین، ...)
-                        items(availableFolderNames) { fName ->
+                        items(availableFolderNames, key = { it }) { fName ->
                             val isSelected = selectedFolder != null && FolderMatcher.isSameFolder(selectedFolder!!, fName)
                             val folderColor = customFoldersList.find { FolderMatcher.isSameFolder(it.name, fName) }?.let { Color(it.colorHex) }
                                 ?: MaterialTheme.colorScheme.primary
@@ -851,7 +859,7 @@ fun ReportsScreen(
                         horizontalArrangement = Arrangement.spacedBy(scaledDp(8.dp)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        items(presets) { preset ->
+                        items(presets, key = { it }) { preset ->
                             val isSelected = filterState.presetName == preset
                             Box(
                                 modifier = Modifier
@@ -1649,4 +1657,18 @@ ReportsTabSection.ANNUAL_CALENDAR -> {
         )
     }
 }
+
+private fun normalizeReportSearchText(input: String): String {
+    if (input.isEmpty()) return ""
+    return PersianDateHelper.toEnglishDigits(input)
+        .lowercase()
+        .replace('ي', 'ی')
+        .replace('ك', 'ک')
+        .replace('ة', 'ه')
+        .replace('آ', 'ا')
+        .replace('أ', 'ا')
+        .replace('إ', 'ا')
+        .trim()
+}
+
 

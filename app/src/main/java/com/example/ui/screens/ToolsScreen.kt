@@ -415,6 +415,20 @@ fun ToolsScreen(
                                 } else {
                                     Toast.makeText(context, "مبلغ قسط باید بیشتر از صفر باشد", Toast.LENGTH_SHORT).show()
                                 }
+                            },
+                            onRegisterLoanExpense = { loanTitle, installmentAmount, loanNote ->
+                                if (installmentAmount > 0L) {
+                                    viewModel.addExpense(
+                                        title = loanTitle,
+                                        amount = installmentAmount,
+                                        isAnnual = false,
+                                        customFolder = com.example.data.repository.ExpenseRepository.FOLDER_LOAN_INSTALLMENTS,
+                                        shamsiDateString = PersianDateHelper.getShamsiDate().format(),
+                                        note = loanNote
+                                    )
+                                } else {
+                                    Toast.makeText(context, "مبلغ قسط باید بیشتر از صفر باشد", Toast.LENGTH_SHORT).show()
+                                }
                             }
                         )
                     }

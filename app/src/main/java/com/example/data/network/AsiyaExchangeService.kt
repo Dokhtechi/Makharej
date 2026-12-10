@@ -1,11 +1,16 @@
 package com.example.data.network
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.example.data.model.MarketRateItem
 import com.example.utils.PersianDateHelper
 import com.squareup.moshi.Moshi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -28,6 +33,16 @@ object AsiyaExchangeService {
 
     private const val PREFS_NAME = "asiya_exchange_prefs"
     private const val KEY_DISCOVERED_API_URL = "discovered_api_url"
+    private const val KEY_CACHED_PRICE = "cached_tether_price"
+    private const val KEY_CACHED_PCT = "cached_tether_pct"
+    private const val KEY_CACHED_DIFF = "cached_tether_diff"
+    private const val KEY_CACHED_POS = "cached_tether_pos"
+    private const val KEY_CACHED_TIME = "cached_tether_time"
+    private const val OVERALL_FETCH_TIMEOUT_MS = 18_000L
+
+    @Volatile
+    var lastStatusMessage: String? = null
+        private set
 
     private val moshiAnyAdapter = Moshi.Builder().build().adapter(Any::class.java).lenient()
 
@@ -36,10 +51,63 @@ object AsiyaExchangeService {
             .connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(7, TimeUnit.SECONDS)
+            .callTimeout(11, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
             .build()
+    }
+
+    private fun isNetworkAvailable(context: Context?): Boolean {
+        val ctx = context?.applicationContext ?: return true
+        return runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+        }.getOrDefault(true)
+    }
+
+    private fun saveCachedTetherRate(prefs: SharedPreferences?, item: MarketRateItem) {
+        if (prefs == null || item.priceTomans < MIN_TOMAN_USDT) return
+        runCatching {
+            prefs.edit()
+                .putLong(KEY_CACHED_PRICE, item.priceTomans)
+                .putString(KEY_CACHED_PCT, item.changePercent.toString())
+                .putLong(KEY_CACHED_DIFF, item.changeTomans)
+                .putBoolean(KEY_CACHED_POS, item.isPositiveChange)
+                .putString(KEY_CACHED_TIME, item.timeFormatted)
+                .apply()
+        }
+    }
+
+    private fun loadCachedTetherRate(prefs: SharedPreferences?): MarketRateItem? {
+        if (prefs == null) return null
+        val price = prefs.getLong(KEY_CACHED_PRICE, 0L)
+        if (price < MIN_TOMAN_USDT) return null
+        val pct = prefs.getString(KEY_CACHED_PCT, "0.0")?.toDoubleOrNull() ?: 0.0
+        val diff = prefs.getLong(KEY_CACHED_DIFF, 0L)
+        val isPos = prefs.getBoolean(KEY_CACHED_POS, true)
+        val time = prefs.getString(KEY_CACHED_TIME, "")?.ifBlank { PersianDateHelper.getTimeFormatted() }
+            ?: PersianDateHelper.getTimeFormatted()
+        return MarketRateItem(
+            key = "asiya-usdt",
+            title = "تتر (USDT)",
+            priceTomans = price,
+            changePercent = pct,
+            changeTomans = diff,
+            isPositiveChange = isPos,
+            timeFormatted = time,
+            unitLabel = "تومان",
+            displayPriceFormatted = null,
+            displayDiffFormatted = null,
+            sourceLabel = "$SOURCE_LABEL (کش آفلاین)"
+        )
     }
 
     private val SCRIPT_TAG_REGEX = Regex("""<script\b[^>]*>([\s\S]*?)</script>""", RegexOption.IGNORE_CASE)
@@ -85,101 +153,129 @@ object AsiyaExchangeService {
         previousCachedPriceTomans: Long = 0L,
         referenceDollarTomans: Long = 0L
     ): MarketRateItem? = withContext(Dispatchers.IO) {
-        val prefs = context?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val cachedApiUrl = prefs?.getString(KEY_DISCOVERED_API_URL, null)?.takeIf { it.isNotBlank() }
+        val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-        // 0. Fast path: try previously discovered Asiya Exchange API endpoint first
-        if (!cachedApiUrl.isNullOrBlank()) {
-            val apiBody = downloadText(cachedApiUrl, referer = BASE_URL)
-            if (!apiBody.isNullOrBlank()) {
-                parseTetherFromResponse(
-                    rawText = apiBody,
-                    previousCachedPriceTomans = previousCachedPriceTomans,
-                    referenceDollarTomans = referenceDollarTomans
-                )?.let { return@withContext it }
-            }
+        // Fast-path when offline: skip HTTP & WebView completely and return persisted cache if available
+        if (!isNetworkAvailable(context)) {
+            lastStatusMessage = "اتصال اینترنت برقرار نیست؛ نمایش آخرین نرخ ذخیره‌شده."
+            return@withContext loadCachedTetherRate(prefs)
         }
 
-        val discoveredApiUrls = LinkedHashSet<String>()
-        val discoveredBundleUrls = LinkedHashSet<String>()
+        val deadlineMs = System.currentTimeMillis() + OVERALL_FETCH_TIMEOUT_MS
+        val liveResult: MarketRateItem? = try {
+            withTimeoutOrNull(OVERALL_FETCH_TIMEOUT_MS) {
+                val cachedApiUrl = prefs?.getString(KEY_DISCOVERED_API_URL, null)?.takeIf { it.isNotBlank() }
 
-        // 1. Fetch https://asiyaexchange.com and https://www.asiyaexchange.com directly via OkHttp
-        val landingUrls = listOf(BASE_URL, "https://www.asiyaexchange.com")
-        for (url in landingUrls) {
-            val body = downloadText(url, referer = BASE_URL) ?: continue
-            if (body.isBlank()) continue
+                // 0. Fast path: try previously discovered Asiya Exchange API endpoint first
+                if (!cachedApiUrl.isNullOrBlank()) {
+                    val apiBody = downloadText(cachedApiUrl, referer = BASE_URL)
+                    if (!apiBody.isNullOrBlank()) {
+                        parseTetherFromResponse(
+                            rawText = apiBody,
+                            previousCachedPriceTomans = previousCachedPriceTomans,
+                            referenceDollarTomans = referenceDollarTomans
+                        )?.let { return@withTimeoutOrNull it }
+                    }
+                }
 
-            parseTetherFromResponse(
-                rawText = body,
-                previousCachedPriceTomans = previousCachedPriceTomans,
-                referenceDollarTomans = referenceDollarTomans
-            )?.let { return@withContext it }
+                val discoveredApiUrls = LinkedHashSet<String>()
+                val discoveredBundleUrls = LinkedHashSet<String>()
 
-            discoverApiUrls(body).forEach { discoveredApiUrls.add(it) }
-            discoverScriptBundles(body).forEach { discoveredBundleUrls.add(it) }
-        }
+                // 1. Fetch https://asiyaexchange.com and https://www.asiyaexchange.com directly via OkHttp
+                val landingUrls = listOf(BASE_URL, "https://www.asiyaexchange.com")
+                for (url in landingUrls) {
+                    if (System.currentTimeMillis() >= deadlineMs) break
+                    val body = downloadText(url, referer = BASE_URL) ?: continue
+                    if (body.isBlank()) continue
 
-        // 2. Scan main frontend JS bundles (if SPA) to uncover real internal API endpoints
-        for (bundleUrl in discoveredBundleUrls.take(3)) {
-            val jsText = downloadText(bundleUrl, referer = BASE_URL, maxBytes = 650_000) ?: continue
-            discoverApiUrls(jsText).forEach { discoveredApiUrls.add(it) }
-        }
+                    parseTetherFromResponse(
+                        rawText = body,
+                        previousCachedPriceTomans = previousCachedPriceTomans,
+                        referenceDollarTomans = referenceDollarTomans
+                    )?.let { return@withTimeoutOrNull it }
 
-        // 3. Query any discovered Asiya Exchange API endpoints directly
-        for (apiUrl in discoveredApiUrls.take(10)) {
-            val apiBody = downloadText(apiUrl, referer = BASE_URL) ?: continue
-            if (apiBody.isBlank()) continue
-            val parsed = parseTetherFromResponse(
-                rawText = apiBody,
-                previousCachedPriceTomans = previousCachedPriceTomans,
-                referenceDollarTomans = referenceDollarTomans
-            )
-            if (parsed != null) {
-                prefs?.edit()?.putString(KEY_DISCOVERED_API_URL, apiUrl)?.apply()
-                return@withContext parsed
-            }
-        }
+                    discoverApiUrls(body).forEach { discoveredApiUrls.add(it) }
+                    discoverScriptBundles(body).forEach { discoveredBundleUrls.add(it) }
+                }
 
-        // 4. Headless Android WebView extractor (renders JS SPA, captures XHR/Fetch/WebSocket & Crypto tabs)
-        if (context != null) {
-            val webViewResult = try {
-                AsiyaWebViewExtractor.extractTether(
-                    context = context,
-                    previousCachedPriceTomans = previousCachedPriceTomans,
-                    referenceDollarTomans = referenceDollarTomans
+                // 2. Scan main frontend JS bundles (if SPA) to uncover real internal API endpoints
+                for (bundleUrl in discoveredBundleUrls.take(3)) {
+                    if (System.currentTimeMillis() >= deadlineMs) break
+                    val jsText = downloadText(bundleUrl, referer = BASE_URL, maxBytes = 650_000) ?: continue
+                    discoverApiUrls(jsText).forEach { discoveredApiUrls.add(it) }
+                }
+
+                // 3. Query any discovered Asiya Exchange API endpoints directly
+                for (apiUrl in discoveredApiUrls.take(6)) {
+                    if (System.currentTimeMillis() >= deadlineMs) break
+                    val apiBody = downloadText(apiUrl, referer = BASE_URL) ?: continue
+                    if (apiBody.isBlank()) continue
+                    val parsed = parseTetherFromResponse(
+                        rawText = apiBody,
+                        previousCachedPriceTomans = previousCachedPriceTomans,
+                        referenceDollarTomans = referenceDollarTomans
+                    )
+                    if (parsed != null) {
+                        prefs?.edit()?.putString(KEY_DISCOVERED_API_URL, apiUrl)?.apply()
+                        return@withTimeoutOrNull parsed
+                    }
+                }
+
+                // 4. Headless Android WebView extractor (renders JS SPA, captures XHR/Fetch/WebSocket & Crypto tabs)
+                if (context != null && System.currentTimeMillis() < deadlineMs - 2_500L) {
+                    val webViewResult = try {
+                        AsiyaWebViewExtractor.extractTether(
+                            context = context,
+                            previousCachedPriceTomans = previousCachedPriceTomans,
+                            referenceDollarTomans = referenceDollarTomans
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (webViewResult != null) {
+                        val learnedUrl = webViewResult.discoveredApiUrl
+                        if (!learnedUrl.isNullOrBlank() && learnedUrl.contains("asiyaexchange.com", ignoreCase = true)) {
+                            prefs?.edit()?.putString(KEY_DISCOVERED_API_URL, learnedUrl)?.apply()
+                        }
+                        return@withTimeoutOrNull webViewResult.item
+                    }
+                }
+
+                // 5. Lightweight secondary subpath check
+                val subpaths = listOf(
+                    "$BASE_URL/crypto",
+                    "$BASE_URL/tether",
+                    "$BASE_URL/usdt",
+                    "$BASE_URL/fa"
                 )
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
+                for (subUrl in subpaths) {
+                    if (System.currentTimeMillis() >= deadlineMs) break
+                    val body = downloadText(subUrl, referer = BASE_URL) ?: continue
+                    if (body.isBlank()) continue
+                    parseTetherFromResponse(
+                        rawText = body,
+                        previousCachedPriceTomans = previousCachedPriceTomans,
+                        referenceDollarTomans = referenceDollarTomans
+                    )?.let { return@withTimeoutOrNull it }
+                }
                 null
             }
-            if (webViewResult != null) {
-                val learnedUrl = webViewResult.discoveredApiUrl
-                if (!learnedUrl.isNullOrBlank() && learnedUrl.contains("asiyaexchange.com", ignoreCase = true)) {
-                    prefs?.edit()?.putString(KEY_DISCOVERED_API_URL, learnedUrl)?.apply()
-                }
-                return@withContext webViewResult.item
-            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
         }
 
-        // 5. Lightweight secondary subpath check
-        val subpaths = listOf(
-            "$BASE_URL/crypto",
-            "$BASE_URL/tether",
-            "$BASE_URL/usdt",
-            "$BASE_URL/fa"
-        )
-        for (subUrl in subpaths) {
-            val body = downloadText(subUrl, referer = BASE_URL) ?: continue
-            if (body.isBlank()) continue
-            parseTetherFromResponse(
-                rawText = body,
-                previousCachedPriceTomans = previousCachedPriceTomans,
-                referenceDollarTomans = referenceDollarTomans
-            )?.let { return@withContext it }
+        if (liveResult != null) {
+            saveCachedTetherRate(prefs, liveResult)
+            lastStatusMessage = null
+            return@withContext liveResult
         }
 
-        null
+        lastStatusMessage = "دریافت نرخ زنده از صرافی آسیا ناموفق بود؛ بررسی اتصال اینترنت."
+        loadCachedTetherRate(prefs)
     }
 
     /**
